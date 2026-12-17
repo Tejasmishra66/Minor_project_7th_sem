@@ -1,28 +1,34 @@
-# Resume Interview Platform
+# PracticeRoom — Resume Interview Platform
 
-A resume-based interview platform. Its root implementation uses React/Vite, FastAPI, PostgreSQL, SQLAlchemy/Alembic, and provider-independent Gemini question generation and semantic answer evaluation. Gemini (`gemini-3.5-flash-lite`) is the default provider; the existing local Qwen3-0.6B GGUF remains optional for question generation. The code includes resume intake, extracted candidate profiles, personalized questions, written answers, semantic feedback, and bounded follow-ups; status and verification limits are listed below.
+A local full-stack interview-practice application built with React/Vite, FastAPI, PostgreSQL, SQLAlchemy, and Alembic. Candidates can upload and review a resume profile, generate grounded questions, practice by typing or speaking, and review saved reports. Gemini is the default provider for question generation and semantic answer evaluation; the optional local Qwen service can generate questions.
 
-## Current verified status
+## Component guides
 
-| Component | Status | Evidence / Notes |
-|---|---|---|
-| Environment | Working locally | Docker Desktop and Compose are available; host Python version is not required for the containerized app. Native LLM build remains optional and may require Windows C++ build tools. |
-| Docker | Working and verified | Rebuilt backend and frontend are healthy; PostgreSQL and confidence service are healthy. |
-| PostgreSQL | Working and verified | Existing database is at `0007_voice_speech_metrics`; historical rows and volume preserved. |
-| Backend | Working and verified | `/health` and `/ready` return `ok`; readiness reports Alembic head `0007_voice_speech_metrics`. |
-| Resume parsing | Working and verified | Parser tests cover synthetic text/PDF/DOCX; education and conservative name-candidate extraction included. |
-| Candidate extraction | Working and verified | Synthetic API tests confirm profile/session persistence in SQLite; outputs remain heuristic and unverified facts. |
-| Gemini provider | Working and verified for synthetic data | Actual live generation passed for resume-only, role-only, description-only, and role-plus-description modes; live semantic evaluation and reports also passed in isolated SQLite. |
-| Local Qwen3 model | Optional / not tested | Existing inference implementation and model are preserved; Compose exposes it only under `local-llm` profile. |
-| Question generation | Working and verified for synthetic data | Exactly 5, 7, or 10 grounded questions are validated before persistence. Resume-only omits Role-Specific/job-fit questions; targeted modes require job context plus a matching cited resume skill. |
-| Question persistence | Partially working | Synthetic SQLite API test verifies persistence and retrieval; PostgreSQL persistence not tested. |
-| Frontend | Working and verified by automated checks | 38 frontend tests, production build, and HTTP 200 pass. A full live Chrome microphone/camera click-through remains unverified. |
-| Answer evaluation | Working and verified for synthetic data | Non-empty answers are saved and return promptly with `in_progress`; background evaluation persists the result for frontend polling. This improves perceived responsiveness, not Gemini processing time. Confidence and hiring suitability are not assessed. |
-| End-to-end workflow | API verified for synthetic data | Backend API/auth tests cover submissions, retries, persistence, and report behavior using isolated SQLite. No test candidate data was written to the live PostgreSQL database. |
+| Guide | Covers |
+|---|---|
+| [Backend](docs/BACKEND.md) | FastAPI modules, API routes, authentication, AI providers, configuration, and evaluation flow. |
+| [Frontend](docs/FRONTEND.md) | React routes, API proxy, dashboard, voice/camera behavior, and frontend tests. |
+| [Database](docs/DATABASE.md) | PostgreSQL schema, entity relationships, Alembic revisions, and safe migration workflow. |
+| [Architecture](docs/ARCHITECTURE.md) | Service boundaries, data flow, and system-level constraints. |
+| [Project audit](docs/PROJECT_AUDIT.md) · [Debugging log](docs/DEBUGGING_LOG.md) | Existing verification evidence and troubleshooting history. |
 
-Latest targeted automated results: backend API/auth tests **64 passed**; frontend tests **38 passed**; production build and `docker compose config --quiet` passed. Docker services are healthy, `/health` and `/ready` return `ok`, and the frontend returns HTTP 200. Manual browser click-through is still unverified.
+## Quick start
 
-Run the Python suite with `.\.venv\Scripts\python.exe -m pytest -q`, frontend navigation tests with `npm --prefix frontend test`, and the production build with `npm --prefix frontend run build`. See [docs/PROJECT_AUDIT.md](docs/PROJECT_AUDIT.md), [docs/DEBUGGING_LOG.md](docs/DEBUGGING_LOG.md), and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for evidence and remaining work.
+Requirements: Docker Desktop with the Linux engine and Docker Compose. From the repository root in PowerShell:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# Edit .env and set local PostgreSQL credentials and GEMINI_API_KEY.
+docker compose config --quiet
+docker compose up -d postgres confidence-service
+docker compose run --rm backend alembic upgrade head
+docker compose up --build -d
+docker compose ps
+```
+
+Open the frontend at <http://localhost:5173>. Backend health and readiness are at <http://localhost:8010/health> and <http://localhost:8010/ready>. Readiness requires PostgreSQL at migration revision `0007_voice_speech_metrics`. The Gemini key is needed for live generation/evaluation, not for launching the site.
+
+To stop containers without deleting the database volume, run `docker compose down`. Do not use `docker compose down -v` unless you intend to delete local database data.
 
 ## Features
 
@@ -37,7 +43,7 @@ Run the Python suite with `.\.venv\Scripts\python.exe -m pytest -q`, frontend na
 - Explicit interview completion after every primary question has a saved answer; unanswered optional follow-ups can be skipped.
 - Idempotent completion and a persisted, interactive report with filters, expandable question feedback, and selectable evaluation dimensions.
 
-Raw audio/video recording, confidence scoring from speech, and recruiter reports are not implemented. Descriptive pause metrics are approximate and are not confidence or answer-quality scores. Camera attention cues can produce false warnings; camera use is optional.
+Raw audio/video is not stored. Pause/speaking metrics are approximate descriptions, not confidence or answer-quality scores. Camera attention cues are approximate and can produce false warnings; camera use is optional. This project has not been security-reviewed for public production deployment.
 
 ## Architecture
 
@@ -56,7 +62,7 @@ flowchart TD
     BE -. optional diagnostics .-> CS[Confidence service :8002]
 ```
 
-See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for service responsibilities, relationships, and request flow.
+See the [component guides](#component-guides) and [architecture guide](docs/ARCHITECTURE.md) for responsibilities, relationships, and request flow.
 
 ## Project structure
 
@@ -66,7 +72,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for service responsibilities, relati
 │   ├── app/main.py                   Upload, generation, session, question, answer APIs
 │   ├── app/core/config.py            Environment settings
 │   ├── app/db/{base,session}.py      SQLAlchemy base and connection
-│   ├── app/models/{__init__,interview,report,resume,violation}.py
+│   ├── app/models/{__init__,interview,report,resume,user,violation}.py
 │   ├── app/services/{__init__,resume_parser}.py
 │   ├── app/services/ai/              Provider interface, Gemini/Qwen adapters, schemas
 │   ├── app/{__init__.py}
@@ -78,10 +84,11 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for service responsibilities, relati
 │   ├── alembic.ini
 │   └── migrations/{env.py,script.py.mako,versions/0001_initial_schema.py,
 │       versions/0002_add_experience_details.py,versions/0003_add_education_and_answer_evaluation.py,
-│       versions/0004_semantic_answer_evaluation.py,versions/0005_question_grounding.py}
-├── docs/{ARCHITECTURE,DEBUGGING_LOG,PROJECT_AUDIT}.md
+│       versions/0004_semantic_answer_evaluation.py,versions/0005_question_grounding.py,
+│       versions/0006_user_accounts_ownership.py,versions/0007_voice_speech_metrics.py}
+├── docs/{ARCHITECTURE,BACKEND,DATABASE,DEBUGGING_LOG,FRONTEND,PROJECT_AUDIT}.md
 ├── frontend/
-│   ├── src/{main.jsx,styles.css}
+│   ├── src/{main.jsx,styles.css,browserSpeech.js,speechMetrics.js,cameraAttention.jsx,...}
 │   ├── {index.html,package.json,package-lock.json,vite.config.js}
 ├── llm-service/
 │   ├── app/{__init__,main,question_validation}.py
@@ -96,21 +103,20 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for service responsibilities, relati
 │   ├── test_{backend_api,confidence_service,llm_question_validation,resume_parser}.py
 │   └── fixtures/{resume_alex_doe,resume_priya_shah,resume_sam_lee}.txt
 ├── transfer/                         Model copy and SHA256SUMS.txt
-├── uploads/                           Existing candidate files; preserve as private data
+├── uploads/                           Local resume storage; treat files as private data
 ├── Dockerfile.{backend,confidence,frontend,llm}
 ├── docker-compose.yml
 ├── {.dockerignore,.gitignore,.env.example,package.json,package-lock.json,pytest.ini,
 │   requirements-dev.txt,README.md}
 ```
-```
 
 ## Prerequisites and versions
 
-- Python 3.12 in containers; local tests were run on Python 3.13.12.
-- Node.js 22.16.0 and npm 10.9.2 were used for install/build.
-- Docker Desktop with Linux engine and Compose v2+; observed CLI: Docker 29.9.2, Compose v5.6.1.
+- Python 3.12 in the backend container.
+- Node.js 22 and npm for frontend development/tests.
+- Docker Desktop with the Linux engine and Docker Compose v2 or newer.
 - The existing file `llm-service/models/qwen3-0.6b-v3-q4_k_m.gguf` (396,704,608 bytes; approximately 378.3 MiB).
-- Sufficient memory for llama.cpp model loading. Runtime usage is unverified.
+- Sufficient memory for llama.cpp model loading if you choose the optional local Qwen provider; it is not required for the default Gemini setup.
 
 ## Environment configuration
 
@@ -135,8 +141,6 @@ docker compose ps
 Migration execution is explicit and additive. Existing named volume `postgres-data` is preserved. Never use `docker compose down -v` for routine stopping; it deletes PostgreSQL data. To stop without removing data, run `docker compose down`.
 
 Declared ports: PostgreSQL 5432, optional LLM 8001, confidence 8002, backend 8010, frontend 5173. Readiness requires PostgreSQL at revision `0007_voice_speech_metrics`. Gemini key configuration and confidence service are reported as optional dependencies; startup does not call Gemini or wait for its API. Optional Qwen readiness is also diagnostic rather than a frontend-start gate.
-
-Runtime on 2026-11-28 verified PostgreSQL, backend, confidence service, and frontend running. The backend was healthy at revision `0005_question_grounding`; `/health` and `/ready` returned HTTP 200. Synthetic live Gemini API workflows passed in all four context modes. The manual browser click-through remains unverified.
 
 ## Database and migrations
 
@@ -171,7 +175,7 @@ npm --prefix frontend run dev
 npm --prefix frontend run build
 ```
 
-`VITE_API_PROXY_TARGET` defaults to `http://127.0.0.1:8010` outside Compose; Compose sets the internal backend address. `npm audit fix` applied updates within the declared compatible range; the registry reported zero vulnerabilities afterward. Live browser checks were not available.
+`VITE_API_PROXY_TARGET` controls Vite's development proxy and defaults to `http://127.0.0.1:8010`. Docker Compose serves the production build through Nginx, which proxies `/api` requests to the backend. For browser-specific voice and camera behavior, test in Chrome with microphone and camera permissions enabled.
 
 ## AI question generation
 
@@ -189,13 +193,13 @@ The interview page enables **Complete Interview & View Report** only after every
 
 Voice submissions persist the transcript and approximate pause count, pause duration, and speaking time. The answer API does not return voice transcripts to the frontend. A local Web Audio meter samples microphone activity and discards the raw signal; browser speech recognition may separately use Chrome's speech service. These descriptive metrics are displayed in the interactive report and are not a confidence score. Gemini can optionally return a follow-up. It is persisted as a child question with `is_followup=true` and `parent_question_id` and does not count toward the primary 5/7/10 interview length. The default per-primary limit is one and follow-up questions cannot recursively create more. The existing confidence service is not used to score written answers.
 
-Set `AI_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and a private `GEMINI_API_KEY`. Automated provider tests use mocked responses and do not consume API requests. A synthetic live Gemini workflow was verified on 2026-11-28 across all four context modes; no personal resume was sent.
+Set `AI_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and a private `GEMINI_API_KEY` for live generation/evaluation. Automated provider tests use mocked responses and do not consume API requests.
 
 ### Optional local Qwen service
 
 The local Docker image installs the declared `llama-cpp-python==0.3.16` requirement and expects the existing GGUF at `/app/llm-service/models/qwen3-0.6b-v3-q4_k_m.gguf`. It uses CPU inference with a 2048-token context, configurable `MODEL_THREADS` (default 2), and batch 128. Generation is serialized within the process, retried once on output-validation failure, and returns safe errors without raw completions. It never falls back to hardcoded/template questions.
 
-The model artifact and implementation are retained. Default Compose startup does not start or load the model. To opt in, set `AI_PROVIDER=qwen` and `LLM_SERVICE_URL=http://llm-service:8001` in `.env`, then run `docker compose --profile local-llm up -d llm-service`. A direct inference request was not performed for this Gemini integration. The repository does not contain training scripts or data to independently verify historical QLoRA/training-set claims.
+The model artifact and implementation are retained. Default Compose startup does not start or load the model. To opt in, set `AI_PROVIDER=qwen` and `LLM_SERVICE_URL=http://llm-service:8001` in `.env`, then run `docker compose --profile local-llm up -d llm-service`. The repository does not include model training scripts or data.
 
 For a local run, install `llm-service/requirements.txt` in an environment with a compatible C/C++ build toolchain, set `MODEL_PATH` to the existing file's absolute path and `MODEL_THREADS` as desired, then run `python -m uvicorn app.main:app --app-dir llm-service --port 8001`. The confidence API can be started with `python -m uvicorn app.main:app --app-dir confidence-service --port 8002`.
 
@@ -205,7 +209,11 @@ For a local run, install `llm-service/requirements.txt` in an environment with a
 |---|---|
 | `GET /health` | Backend liveness. |
 | `GET /ready` | Required DB and Alembic head; optional provider and confidence diagnostics. |
+| `GET /auth/csrf`, `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET/PUT /auth/me` | CSRF initialization, account/session management, and current-user profile. |
+| `GET /dashboard`, `GET /interviews` | Owner-scoped dashboard summary and paginated interview history. |
+| `GET /resumes`, `GET/PUT /resumes/{candidate_id}` | List and update the signed-in user’s resume profiles. |
 | `POST /resume/upload` | Multipart `file`, PDF/DOCX, max 10 MiB by default; returns extracted profile and candidate/session IDs. |
+| `POST /resumes/{candidate_id}/sessions` | Create an interview session for an owned candidate. |
 | `POST /interview/generate` | JSON `{ "candidate_id": 1, "session_id": 1, "count": 5, "job_role": "Backend Engineer", "job_description": "..." }`; count may be 5, 7, or 10 and defaults to 5. Repeated generation conflicts. |
 | `GET /interview/{session_id}` | Session, candidate/profile, questions, and stored evaluation feedback. |
 | `GET /interview/{session_id}/questions` | Stored questions for the session. |
@@ -257,18 +265,17 @@ An answer response has `evaluation_status` set to `completed`, `unavailable`, or
 }
 ```
 
-## Tests and verification
+## Tests
 
 ```powershell
+python -m pip install -r requirements-dev.txt
 $env:PYTHONPATH = (Resolve-Path backend).Path
-.\.venv\Scripts\python.exe -m pytest -q
+python -m pytest -q
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-Synthetic Python tests and the frontend production build passed in the earlier audit phase. This repair additionally verified live Alembic `current`, `history`, and `upgrade head`, PostgreSQL connectivity, backend `/health` and `/ready`, Compose service health, and frontend HTTP 200. The synthetic backend integration test still does not prove actual inference or the complete resume upload-to-answer workflow. See the debugging log for exact results.
-
-On 2026-11-27, the full Python suite passed (**67 passed**, one Starlette deprecation warning), the frontend production build passed, and `docker compose config --quiet` passed. Backend and frontend images were rebuilt; PostgreSQL, backend, and confidence are healthy; `/health` and `/ready` return HTTP 200; the frontend returns HTTP 200. Completion/report API cases use an isolated in-memory SQLite database. Gemini tests use mocked responses; a live Gemini evaluation and automated browser click-through were not tested.
+Install backend development dependencies from `requirements-dev.txt` before running the Python tests. Frontend tests use the project’s npm scripts. Provider tests generally mock upstream calls; a successful test run does not imply live Gemini quota or camera/microphone permissions are available.
 
 ## Troubleshooting
 
@@ -281,34 +288,12 @@ On 2026-11-27, the full Python suite passed (**67 passed**, one Starlette deprec
 - **Question generation returns an error:** check for a configured `GEMINI_API_KEY`, model availability, free-tier quota, and candidate profile signal. Provider logs record status/timing without candidate content; no fallback questions are generated.
 - **`pytest` cannot import `app`:** run from repository root with `PYTHONPATH` set to `backend` as shown.
 
-## Known limitations and next work
+## Security and known limitations
 
-- Full browser navigation has not been automated; completion, report retrieval, optional-follow-up exclusion, missing-answer rejection, and idempotent completion are covered by API tests.
-- No authentication/authorization; do not expose the prototype to the public internet.
-- Resume extraction and name candidate detection are heuristic and can be incomplete or wrong; review extracted data.
-- Audio/video capture, authentication, and recruiter reports are not implemented.
-- The nested duplicate and backup directories remain intact; root Compose uses the root implementation.
-
-
-## Multi-user product milestone (local)
-
-The app now includes candidate registration/login, persistent revocable server-side sessions, owner-scoped candidate/resume/interview/report APIs, resume profile review/editing, a candidate dashboard, interview history, and report navigation. This is a local product foundation; it has not been security-reviewed or verified for public production deployment.
-
-### Authentication and data ownership
-
-Passwords are hashed with Argon2. Authentication uses an opaque random session token in an HttpOnly cookie; only its digest is stored in PostgreSQL. State-changing browser requests use a CSRF token and same-origin checks. Set `APP_ORIGIN` to the exact browser origin (for local Compose, `http://localhost:5173`). Set `AUTH_COOKIE_SECURE=true` only when serving over HTTPS; the local HTTP setup uses `false`. Do not expose the backend directly to untrusted networks.
-
-Migration `0006_user_accounts_ownership` is additive: it adds account/session tables and nullable ownership/contact/profile columns. Existing candidate rows remain unclaimed (`owner_user_id` is null), and new accounts cannot discover or claim them automatically. Historical interviews, answers, reports and uploaded files are preserved. A future legacy association must use an identity verification and audited administrative process; do not bulk-assign old rows. The migration is intentionally not reversible through Alembic downgrade because dropping the new account/ownership structures could destroy data. Preserve a verified backup before any future rollback plan.
-
-### Current scope and limitations
-
-The dashboard and history use persisted candidate-owned data. Resume edits are saved separately from the extracted snapshot and are used for future interview generation. Browser speech-to-text and text-to-speech, plus optional local camera attention cues, are implemented; audio/video recording, per-skill longitudinal analytics, email verification, password reset, rate limiting and account recovery are not. Logout revokes the current server-side session. Browser viewport/click-through testing has not been completed in this environment; automated DOM tests and the production build are not substitutes for it. Public SaaS deployment requires a security review, HTTPS and secure cookies, operational monitoring, backup/restore drills, rate limiting, dependency review, and a documented legacy-record linking process.
-
-### Run the local multi-user app
-
-1. Copy `.env.example` to `.env` if needed and fill only local credentials. Keep `.env` private. `GEMINI_API_KEY` is optional for auth/dashboard navigation and required for live Gemini generation/evaluation.
-2. Start/rebuild the app with `docker compose up -d --build backend frontend`. PostgreSQL data is preserved; do not use volume-removal commands.
-3. Open `http://localhost:5173`, register a new account, upload a synthetic or authorized resume, review its extracted profile, and prepare an interview.
-4. Check `http://localhost:8010/health` and `http://localhost:8010/ready`; the ready response includes the current migration revision.
-
-Automated UI checks are `npm --prefix frontend test`; frontend production build is `npm --prefix frontend run build`. Backend checks are `$env:PYTHONPATH = (Resolve-Path backend).Path; .\\.venv\\Scripts\\python.exe -m pytest -q`. The browser workflow and viewport matrix still require manual verification.
+- Accounts use Argon2 password hashing, revocable server-side sessions, an HttpOnly session cookie, and CSRF validation. This implementation is a local product foundation and has not been security-reviewed for public production deployment.
+- Existing candidate rows from before account ownership was added remain unclaimed. New accounts do not automatically claim or expose those rows.
+- Resume parsing and candidate-name extraction are heuristic. Review extracted information before relying on it.
+- Browser speech recognition may use Chrome’s speech service. Transcript text is stored in the backend but is not returned by interview retrieval for voice answers. Raw audio is not uploaded or persisted; pause and speaking metrics are approximate.
+- Camera frames are processed locally for approximate face/head-direction cues and are not recorded or sent to Gemini. Cues can be inaccurate; the third distinct warning or hiding the active interview tab cancels the session.
+- Email verification, password reset, account recovery, rate limiting, recruiter reporting, durable distributed background jobs, and production object storage for resume uploads are not implemented.
+- For a public deployment, configure HTTPS and secure cookies, durable file storage, managed PostgreSQL, background-job reliability, monitoring, backups, rate limits, and a security review.
