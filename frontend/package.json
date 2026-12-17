@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test test/interviewNavigation.test.js && vitest run test/app.test.jsx test/browserSpeech.test.js test/attentionState.test.js test/cameraAttention.test.jsx"
+    "test": "node --test test/interviewNavigation.test.js && vitest run test/app.test.jsx test/browserSpeech.test.js test/attentionState.test.js test/cameraAttention.test.jsx test/speechMetrics.test.js"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "1.2.2",

@@ -7,6 +7,12 @@ export const ATTENTION_THRESHOLDS = Object.freeze({
   returnPersistenceMs: 300,
 });
 
+export const ATTENTION_WARNING_LIMIT = 2;
+
+export function exceedsAttentionWarningLimit(warningCount) {
+  return warningCount > ATTENTION_WARNING_LIMIT;
+}
+
 const median = (numbers) => {
   const sorted = numbers.filter(Number.isFinite).sort((left, right) => left - right);
   if (!sorted.length) return null;

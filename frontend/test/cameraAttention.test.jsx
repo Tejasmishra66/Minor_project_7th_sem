@@ -2,6 +2,7 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { AttentionMonitor } from "../src/attentionState.js";
 import { CameraAttentionPanel } from "../src/cameraAttention.jsx";
 
 function mockCamera() {
@@ -30,6 +31,7 @@ describe("live camera interview panel", () => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   });
 
   it("requests permission only after consent, calibrates, starts, and releases camera/model on unmount", async () => {
@@ -43,6 +45,7 @@ describe("live camera interview panel", () => {
 
     expect(getUserMediaImpl).not.toHaveBeenCalled();
     expect(screen.getByText(/frames are analyzed in this browser/i)).toBeTruthy();
+    expect(screen.getByText(/third attention reminder or leaving this browser tab/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Enable camera & calibrate" }));
     await screen.findByRole("button", { name: "Calibrate & start interview" });
     expect(getUserMediaImpl).toHaveBeenCalledTimes(1);
@@ -70,5 +73,51 @@ describe("live camera interview panel", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("permission was denied");
     fireEvent.click(screen.getByRole("button", { name: "Continue voice-only mode" }));
     expect(onFallback).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops camera monitoring and signals cancellation on the third distinct warning", async () => {
+    const { track, stream, landmarker } = mockCamera();
+    let warningCount = 0;
+    vi.spyOn(AttentionMonitor.prototype, "update").mockImplementation(function () {
+      warningCount += 1;
+      return { status: "multiple-faces", warningCount, baseline: this.baseline };
+    });
+    const onWarningLimitReached = vi.fn();
+    render(<CameraAttentionPanel
+      getUserMediaImpl={vi.fn(async () => stream)}
+      createLandmarkerImpl={vi.fn(async () => landmarker)}
+      onWarningLimitReached={onWarningLimitReached}
+    />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable camera & calibrate" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Calibrate & start interview" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start interview" }, { timeout: 5000 }));
+
+    await waitFor(() => expect(onWarningLimitReached).toHaveBeenCalledWith(3), { timeout: 3000 });
+    expect(screen.getByText(/third attention reminder/i)).toBeTruthy();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(landmarker.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops the camera and signals cancellation when the active interview tab becomes hidden", async () => {
+    const { track, stream, landmarker } = mockCamera();
+    const onTabHidden = vi.fn();
+    render(<CameraAttentionPanel
+      getUserMediaImpl={vi.fn(async () => stream)}
+      createLandmarkerImpl={vi.fn(async () => landmarker)}
+      onTabHidden={onTabHidden}
+    />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable camera & calibrate" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Calibrate & start interview" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start interview" }, { timeout: 5000 }));
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    fireEvent(document, new Event("visibilitychange"));
+
+    expect(onTabHidden).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/interview ended because the browser tab became hidden/i)).toBeTruthy();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(landmarker.close).toHaveBeenCalledTimes(1);
   });
 });

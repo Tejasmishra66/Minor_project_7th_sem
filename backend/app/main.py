@@ -12,11 +12,11 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -140,14 +140,37 @@ class GenerateQuestionsResponse(BaseModel):
     questions: list[QuestionOutput] = Field(min_length=5, max_length=10)
 
 
+class SpeechMetrics(BaseModel):
+    pause_count: int = Field(ge=0, le=500)
+    total_pause_seconds: float = Field(ge=0, le=3600)
+    longest_pause_seconds: float = Field(ge=0, le=3600)
+    speaking_duration_seconds: float = Field(ge=0, le=3600)
+
+    @model_validator(mode="after")
+    def validate_pause_totals(self) -> "SpeechMetrics":
+        if self.longest_pause_seconds > self.total_pause_seconds + 0.01:
+            raise ValueError("Longest pause cannot exceed total pause time.")
+        if self.pause_count == 0 and (self.total_pause_seconds > 0 or self.longest_pause_seconds > 0):
+            raise ValueError("Pause durations require at least one recorded pause.")
+        return self
+
+
 class AnswerSubmission(BaseModel):
     question_id: int = Field(gt=0)
     answer: str = Field(max_length=10000)
+    voice_input: bool = False
+    speech_metrics: SpeechMetrics | None = None
 
     @field_validator("answer")
     @classmethod
     def normalize_answer(cls, value: str) -> str:
         return value.strip()
+
+    @model_validator(mode="after")
+    def speech_metrics_require_voice_input(self) -> "AnswerSubmission":
+        if self.speech_metrics is not None and not self.voice_input:
+            raise ValueError("Speech metrics can only accompany a voice answer.")
+        return self
 
 
 class AnswerOutput(BaseModel):
@@ -522,7 +545,7 @@ def create_resume_session(
 
 @app.get("/interviews", tags=["interviews"])
 def list_interviews(
-    status: Literal["all", "active", "completed"] = "all",
+    status: Literal["all", "active", "completed", "cancelled"] = "all",
     sort: Literal["newest", "oldest"] = "newest",
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=10, ge=1, le=50),
@@ -590,7 +613,7 @@ async def readiness() -> dict[str, object]:
                 migration_revision = connection.execute(
                     text("SELECT version_num FROM alembic_version ORDER BY version_num DESC LIMIT 1")
                 ).scalar_one_or_none()
-            dependencies["database_schema"] = migration_revision == "0006_user_accounts_ownership"
+            dependencies["database_schema"] = migration_revision == "0007_voice_speech_metrics"
             if not dependencies["database_schema"]:
                 diagnostics.append("database_migrations_required")
         except SQLAlchemyError as error:
@@ -1197,6 +1220,8 @@ async def generate_interview_questions(
     profile = db.scalar(select(ResumeProfile).where(ResumeProfile.candidate_id == interview.candidate_id))
     if not candidate or not profile:
         raise HTTPException(status_code=404, detail="Candidate, profile, or interview session not found.")
+    if interview.status != "active":
+        raise HTTPException(status_code=409, detail="Only an active interview can generate questions.")
     if db.scalar(select(QuestionAsked.id).where(QuestionAsked.session_id == interview.id).limit(1)):
         raise HTTPException(status_code=409, detail="Questions have already been generated for this session.")
     if not any((profile.skills, profile.projects, profile.experience, profile.education, profile.domain_tags)):
@@ -1385,7 +1410,9 @@ def get_interview(
                 "answers": [
                     {
                         "id": answer.id,
-                        "answer": answer.transcript_text,
+                        "answer": None if answer.voice_input else answer.transcript_text,
+                        "voice_input": answer.voice_input,
+                        "speech_metrics": answer.speech_metrics_json,
                         "evaluation": answer.evaluation_json if answer.evaluation_json and "technical_correctness" in answer.evaluation_json else None,
                         "legacy_evaluation": answer.legacy_evaluation_json or (answer.evaluation_json if answer.evaluation_json and "technical_correctness" not in answer.evaluation_json else None),
                         "evaluation_status": _answer_evaluation_status(answer),
@@ -1406,7 +1433,9 @@ def get_interview(
                         "answers": [
                             {
                                 "id": child_answer.id,
-                                "answer": child_answer.transcript_text,
+                                "answer": None if child_answer.voice_input else child_answer.transcript_text,
+                                "voice_input": child_answer.voice_input,
+                                "speech_metrics": child_answer.speech_metrics_json,
                                 "evaluation": child_answer.evaluation_json if child_answer.evaluation_json and "technical_correctness" in child_answer.evaluation_json else None,
                                 "legacy_evaluation": child_answer.legacy_evaluation_json or (child_answer.evaluation_json if child_answer.evaluation_json and "technical_correctness" not in child_answer.evaluation_json else None),
                                 "evaluation_status": _answer_evaluation_status(child_answer),
@@ -1597,24 +1626,136 @@ def _empty_answer_evaluation() -> AnswerEvaluation:
     )
 
 
-def _evaluation_failure_message(error: AIProviderError) -> str:
-    if isinstance(error, AIProviderQuotaExceeded):
-        return "The answer was saved, but Gemini quota is unavailable. Retry evaluation later."
-    if isinstance(error, AIProviderTimeout):
-        return "The answer was saved, but evaluation timed out. You can retry it later."
-    if isinstance(error, AIProviderNotConfigured):
-        return "The answer was saved, but semantic evaluation is not configured."
-    if isinstance(error, AIModelUnavailable):
-        return "The answer was saved, but the configured evaluation model is unavailable."
-    if isinstance(error, AIInvalidResponse):
-        return "The answer was saved, but the AI returned an invalid evaluation. Retry later."
-    return "The answer was saved, but semantic evaluation is temporarily unavailable."
+def _same_evaluation_lease(actual: datetime | None, expected: datetime) -> bool:
+    if actual is None:
+        return False
+    actual_utc = actual.replace(tzinfo=timezone.utc) if actual.tzinfo is None else actual.astimezone(timezone.utc)
+    expected_utc = expected.replace(tzinfo=timezone.utc) if expected.tzinfo is None else expected.astimezone(timezone.utc)
+    return actual_utc == expected_utc
+
+
+async def _evaluate_answer_in_background(
+    answer_id: int,
+    question_id: int,
+    evaluation_started_at: datetime,
+    evaluation_context: dict[str, object],
+    provider: AIProvider,
+) -> None:
+    with SessionLocal() as task_db:
+        answer = task_db.get(Answer, answer_id)
+        question = task_db.get(QuestionAsked, question_id)
+        if (
+            not answer
+            or not question
+            or answer.evaluation_status != "evaluating"
+            or not _same_evaluation_lease(answer.evaluation_started_at, evaluation_started_at)
+        ):
+            task_db.rollback()
+            logger.warning("Background answer evaluation skipped answer_id=%d", answer_id)
+            return
+        task_db.commit()
+
+        try:
+            result = await provider.evaluate_answer(evaluation_context)
+        except AIProviderError as error:
+            logger.warning(
+                "Semantic answer evaluation unavailable provider=%s error_type=%s",
+                provider.name,
+                type(error).__name__,
+            )
+            result = None
+        except Exception as error:
+            logger.error(
+                "Semantic answer evaluator failed provider=%s error_type=%s",
+                provider.name,
+                type(error).__name__,
+            )
+            result = None
+
+        if result is None:
+            try:
+                task_db.rollback()
+                answer = task_db.scalar(
+                    select(Answer).where(Answer.id == answer_id).with_for_update()
+                )
+                if (
+                    answer
+                    and answer.evaluation_status == "evaluating"
+                    and _same_evaluation_lease(answer.evaluation_started_at, evaluation_started_at)
+                ):
+                    answer.evaluation_status = "unavailable"
+                    answer.evaluation_started_at = None
+                    task_db.commit()
+            except SQLAlchemyError as error:
+                task_db.rollback()
+                logger.error("Answer evaluation status persistence failed (%s)", type(error).__name__)
+            return
+
+        followup = None
+        if (
+            result.follow_up_recommended
+            and result.follow_up_question
+            and _followup_preserves_grounding(result.follow_up_question, question)
+        ):
+            parent_id = question.parent_question_id or question.id
+            task_db.scalar(
+                select(QuestionAsked.id)
+                .where(QuestionAsked.id == parent_id)
+                .with_for_update()
+            )
+            existing_followups = task_db.scalar(
+                select(func.count()).select_from(QuestionAsked).where(
+                    QuestionAsked.parent_question_id == parent_id,
+                    QuestionAsked.session_id == question.session_id,
+                    QuestionAsked.is_followup.is_(True),
+                )
+            ) or 0
+            if (
+                not question.is_followup
+                and settings.max_follow_ups_per_question > 0
+                and existing_followups < settings.max_follow_ups_per_question
+            ):
+                followup = QuestionAsked(
+                    session_id=question.session_id,
+                    question_text=result.follow_up_question.strip(),
+                    expected_concepts=question.expected_concepts or [],
+                    difficulty=question.difficulty,
+                    category=question.category,
+                    supporting_facts=question.supporting_facts or [],
+                    grounding_type=question.grounding_type or "legacy",
+                    is_followup=True,
+                    parent_question_id=question.id,
+                )
+                task_db.add(followup)
+            else:
+                result = result.model_copy(update={"follow_up_recommended": False, "follow_up_question": None})
+
+        try:
+            answer = task_db.scalar(
+                select(Answer).where(Answer.id == answer_id).with_for_update()
+            )
+            if (
+                not answer
+                or answer.evaluation_status != "evaluating"
+                or not _same_evaluation_lease(answer.evaluation_started_at, evaluation_started_at)
+            ):
+                task_db.rollback()
+                logger.warning("Background answer evaluation became stale answer_id=%d", answer_id)
+                return
+            answer.evaluation_json = result.model_dump(mode="json")
+            answer.evaluation_status = "completed"
+            answer.evaluation_started_at = None
+            task_db.commit()
+        except SQLAlchemyError as error:
+            task_db.rollback()
+            logger.error("Semantic evaluation persistence failed (%s)", type(error).__name__)
 
 
 @app.post("/interview/{session_id}/answers", response_model=AnswerOutput, tags=["answers"])
 async def submit_answer(
     session_id: int,
     request: AnswerSubmission,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     provider: AIProvider = Depends(get_ai_provider),
     user: User = Depends(get_current_user),
@@ -1635,8 +1776,8 @@ async def submit_answer(
     )
     if not question:
         raise HTTPException(status_code=404, detail="Interview question not found.")
-    if interview.status == "completed":
-        raise HTTPException(status_code=409, detail="This interview is already completed.")
+    if interview.status != "active":
+        raise HTTPException(status_code=409, detail="This interview is no longer active.")
     candidate = db.get(Candidate, interview.candidate_id)
     profile = db.scalar(select(ResumeProfile).where(ResumeProfile.candidate_id == interview.candidate_id))
     if not candidate or not profile:
@@ -1660,6 +1801,16 @@ async def submit_answer(
     )
     now = datetime.now(timezone.utc)
     if answer and answer.evaluation_json and "technical_correctness" in answer.evaluation_json:
+        if request.voice_input:
+            answer.voice_input = True
+            if request.speech_metrics:
+                answer.speech_metrics_json = request.speech_metrics.model_dump()
+            try:
+                db.commit()
+            except SQLAlchemyError as error:
+                db.rollback()
+                logger.error("Voice metadata persistence failed (%s)", type(error).__name__)
+                raise HTTPException(status_code=503, detail="Voice answer metrics could not be stored.") from error
         return AnswerOutput(
             id=answer.id,
             question_id=question.id,
@@ -1686,8 +1837,17 @@ async def submit_answer(
             )
 
     if answer is None:
-        answer = Answer(question_id=question.id, transcript_text=request.answer)
+        answer = Answer(
+            question_id=question.id,
+            transcript_text=request.answer,
+            voice_input=request.voice_input,
+            speech_metrics_json=request.speech_metrics.model_dump() if request.speech_metrics else None,
+        )
         db.add(answer)
+    elif request.voice_input:
+        answer.voice_input = True
+        if request.speech_metrics:
+            answer.speech_metrics_json = request.speech_metrics.model_dump()
     answer.evaluation_status = "evaluating"
     answer.evaluation_started_at = now
     try:
@@ -1698,9 +1858,7 @@ async def submit_answer(
         logger.error("Answer persistence failed (%s)", type(error).__name__)
         raise HTTPException(status_code=503, detail="The answer could not be stored.") from error
 
-    if not request.answer:
-        result = _empty_answer_evaluation()
-    else:
+    if request.answer:
         scoped_profile = _scoped_evaluation_profile(profile, question)
         job_citations = [
             item for item in (question.supporting_facts or [])
@@ -1727,40 +1885,23 @@ async def submit_answer(
             "candidate_answer": request.answer,
             "is_followup_question": question.is_followup,
         }
-        try:
-            result = await provider.evaluate_answer(evaluation_context)
-        except AIProviderError as error:
-            answer.evaluation_status = "unavailable"
-            answer.evaluation_started_at = None
-            try:
-                db.commit()
-            except SQLAlchemyError as persistence_error:
-                db.rollback()
-                logger.error("Answer evaluation status persistence failed (%s)", type(persistence_error).__name__)
-            logger.warning("Semantic answer evaluation unavailable provider=%s error_type=%s", provider.name, type(error).__name__)
-            return AnswerOutput(
-                id=answer.id,
-                question_id=question.id,
-                evaluation=None,
-                evaluation_status="unavailable",
-                message=_evaluation_failure_message(error),
-            )
-        except Exception as error:
-            answer.evaluation_status = "unavailable"
-            answer.evaluation_started_at = None
-            try:
-                db.commit()
-            except SQLAlchemyError as persistence_error:
-                db.rollback()
-                logger.error("Answer evaluation status persistence failed (%s)", type(persistence_error).__name__)
-            logger.error("Semantic answer evaluator failed provider=%s error_type=%s", provider.name, type(error).__name__)
-            return AnswerOutput(
-                id=answer.id,
-                question_id=question.id,
-                evaluation=None,
-                evaluation_status="unavailable",
-                message="The answer was saved, but semantic evaluation failed. You can retry later.",
-            )
+        background_tasks.add_task(
+            _evaluate_answer_in_background,
+            answer.id,
+            question.id,
+            answer.evaluation_started_at,
+            evaluation_context,
+            provider,
+        )
+        return AnswerOutput(
+            id=answer.id,
+            question_id=question.id,
+            evaluation=None,
+            evaluation_status="in_progress",
+            message="Answer saved; evaluation is continuing in the background. You can continue to the next question.",
+        )
+
+    result = _empty_answer_evaluation()
 
     followup = None
     if (
@@ -1887,6 +2028,8 @@ def complete_interview(
     existing_report = db.scalar(select(FinalReport).where(FinalReport.session_id == session_id))
     if interview.status == "completed" and existing_report:
         return _report_response(existing_report)
+    if interview.status != "active":
+        raise HTTPException(status_code=409, detail="A cancelled interview cannot be completed.")
 
     primary_questions = db.scalars(
         select(QuestionAsked)
@@ -1993,6 +2136,46 @@ def complete_interview(
         logger.error("Interview completion persistence failed (%s)", type(error).__name__)
         raise HTTPException(status_code=503, detail="The interview could not be completed. Please retry.") from error
     return _report_response(report)
+
+
+@app.post("/interview/{session_id}/cancel", tags=["interview"])
+def cancel_interview(
+    session_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    """Persist cancellation of an active interview without creating a report."""
+    interview = db.scalar(
+        select(InterviewSession)
+        .join(Candidate, Candidate.id == InterviewSession.candidate_id)
+        .where(InterviewSession.id == session_id, Candidate.owner_user_id == user.id)
+        .with_for_update()
+    )
+    if not interview:
+        raise HTTPException(status_code=404, detail="Interview session not found.")
+    if interview.status == "cancelled":
+        return {
+            "session_id": interview.id,
+            "status": interview.status,
+            "ended_at": interview.ended_at.isoformat() if interview.ended_at else None,
+        }
+    if interview.status != "active":
+        raise HTTPException(status_code=409, detail="Only an active interview can be cancelled.")
+
+    interview.status = "cancelled"
+    interview.ended_at = datetime.now(timezone.utc)
+    try:
+        db.commit()
+        db.refresh(interview)
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.error("Interview cancellation persistence failed (%s)", type(error).__name__)
+        raise HTTPException(status_code=503, detail="The interview could not be cancelled. Please retry.") from error
+    return {
+        "session_id": interview.id,
+        "status": interview.status,
+        "ended_at": interview.ended_at.isoformat() if interview.ended_at else None,
+    }
 
 
 @app.get("/interview/{session_id}/report", tags=["reports"])

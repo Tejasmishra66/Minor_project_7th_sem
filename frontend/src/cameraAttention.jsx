@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AttentionMonitor, headPoseFromMatrix } from "./attentionState.js";
+import { ATTENTION_WARNING_LIMIT, AttentionMonitor, exceedsAttentionWarningLimit, headPoseFromMatrix } from "./attentionState.js";
 import "./styles.css";
 
 const FACE_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
@@ -65,6 +65,8 @@ function cameraErrorMessage(error) {
 export function CameraAttentionPanel({
   onStarted,
   onFallback,
+  onWarningLimitReached = () => {},
+  onTabHidden,
   onWarningCount = () => {},
   getUserMediaImpl = requestCameraStream,
   createLandmarkerImpl = createFaceLandmarker,
@@ -74,6 +76,8 @@ export function CameraAttentionPanel({
   const landmarkerRef = useRef(null);
   const frameRef = useRef(null);
   const mountedRef = useRef(false);
+  const onTabHiddenRef = useRef(onTabHidden);
+  onTabHiddenRef.current = onTabHidden;
   const phaseRef = useRef("idle");
   const trackerRef = useRef(new AttentionMonitor());
   const lastInferenceAtRef = useRef(0);
@@ -113,6 +117,18 @@ export function CameraAttentionPanel({
     };
   }, []);
 
+  useEffect(() => {
+    if (phase !== "monitoring") return undefined;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== "hidden") return;
+      releaseCamera();
+      setPhase("tab-hidden");
+      onTabHiddenRef.current?.();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [phase]);
+
   function inferLoop(now) {
     if (!mountedRef.current) return;
     frameRef.current = requestAnimationFrame(inferLoop);
@@ -148,6 +164,11 @@ export function CameraAttentionPanel({
         const next = trackerRef.current.update(observation, now);
         setAttention(next);
         onWarningCount(next.warningCount);
+        if (exceedsAttentionWarningLimit(next.warningCount)) {
+          releaseCamera();
+          setPhase("warning-limit");
+          onWarningLimitReached(next.warningCount);
+        }
       }
     } catch {
       releaseCamera();
@@ -217,7 +238,8 @@ export function CameraAttentionPanel({
       {phase === "monitoring" && !warningStatus && <span className="attention-pill attention-ok" role="status">Attention OK</span>}
     </div>
     {phase === "monitoring" && warningStatus && <div key={attention.status} className={`attention-alert attention-alert-${attention.status}`} role="alert" aria-live="assertive"><span className="attention-alert-icon" aria-hidden="true">!</span><strong>{attentionWarningText(attention.status)}</strong></div>}
-    {phase !== "monitoring" && <p className="camera-disclosure">Camera frames are analyzed in this browser. No video or face images are recorded, stored, or sent to Gemini. MediaPipe also sends general SDK usage and performance metrics to Google. This is an approximate head-pose cue, not eye tracking or cheating detection.</p>}
+    {phase !== "monitoring" && <p className="camera-disclosure">Camera frames are analyzed in this browser and are not recorded or sent to Gemini. MediaPipe sends general SDK usage metrics to Google. These approximate cues can be wrong; the third attention reminder or leaving this browser tab during the interview ends this practice session.</p>}
+    {phase === "monitoring" && <p className="camera-disclosure">Camera frames are analyzed locally. The third attention reminder or making this browser tab hidden (including switching apps or minimizing the window) immediately ends this session.</p>}
     <div className="camera-preview-wrap" hidden={!live}><video ref={videoRef} className="camera-preview" autoPlay muted playsInline aria-label="Live webcam preview" /><span className="camera-live-badge">● LOCAL PREVIEW</span></div>
     {phase === "idle" && <div className="camera-actions"><button type="button" className="primary-button" onClick={enableCamera}>Enable camera & calibrate</button><button type="button" className="secondary-button" onClick={continueVoiceOnly}>Continue voice-only instead</button></div>}
     {phase === "requesting" && <p className="camera-progress" role="status">Waiting for camera permission…</p>}
@@ -226,9 +248,11 @@ export function CameraAttentionPanel({
     {phase === "calibrating" && <p className="camera-progress" role="status">Calibrating for a moment. Keep a comfortable, forward-facing position.</p>}
     {phase === "calibration-incomplete" && <button type="button" className="secondary-button" onClick={calibrate}>Retry calibration</button>}
     {phase === "calibrated" && <div className="camera-actions"><span className="attention-pill attention-ok">Attention OK · ready</span><button type="button" className="primary-button" onClick={startInterview}>Start interview</button><button type="button" className="secondary-button" onClick={calibrate}>Recalibrate</button></div>}
-    {phase === "monitoring" && <div className="camera-monitor-details"><p className={`attention-message ${warningStatus ? "attention-message-warning" : ""}`} role="status">{STATUS_LABELS[attention.status] || "Attention OK"}</p><p className="camera-warning-count">Attention reminders: {attention.warningCount} <span>Informational only; not part of answer scores.</span></p><button type="button" className="secondary-button" onClick={continueVoiceOnly}>Turn off camera · continue voice-only</button></div>}
+    {phase === "monitoring" && <div className="camera-monitor-details"><p className={`attention-message ${warningStatus ? "attention-message-warning" : ""}`} role="status">{STATUS_LABELS[attention.status] || "Attention OK"}</p><p className="camera-warning-count">Attention reminders: {attention.warningCount} of {ATTENTION_WARNING_LIMIT + 1}<span>The third reminder cancels this interview. Cues are approximate and may be incorrect.</span></p><button type="button" className="secondary-button" onClick={continueVoiceOnly}>Turn off camera · continue voice-only</button></div>}
+    {phase === "warning-limit" && <p className="camera-error" role="status">The attention reminder limit was reached. The camera has been turned off and the interview is being cancelled.</p>}
+    {phase === "tab-hidden" && <p className="camera-error" role="status">This interview ended because the browser tab became hidden. The camera has been turned off.</p>}
     {error && <p className="camera-error" role="alert">{error}</p>}
     {phase === "error" && <button type="button" className="secondary-button" onClick={continueVoiceOnly}>Continue voice-only mode</button>}
-    {showStartGate && phase !== "idle" && phase !== "error" && <button type="button" className="camera-text-fallback" onClick={continueVoiceOnly}>Cancel camera setup and use voice-only</button>}
+    {showStartGate && phase !== "idle" && phase !== "error" && phase !== "warning-limit" && <button type="button" className="camera-text-fallback" onClick={continueVoiceOnly}>Cancel camera setup and use voice-only</button>}
   </section>;
 }

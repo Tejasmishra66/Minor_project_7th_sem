@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AttentionMonitor, headPoseFromMatrix } from "../src/attentionState.js";
+import { ATTENTION_WARNING_LIMIT, AttentionMonitor, exceedsAttentionWarningLimit, headPoseFromMatrix } from "../src/attentionState.js";
 
 const forward = { yaw: 0, pitch: 0 };
 const calibrate = (monitor) => {
@@ -7,6 +7,12 @@ const calibrate = (monitor) => {
 };
 
 describe("approximate attention state", () => {
+  it("only exceeds the reminder limit after the third warning event", () => {
+    expect(ATTENTION_WARNING_LIMIT).toBe(2);
+    expect(exceedsAttentionWarningLimit(2)).toBe(false);
+    expect(exceedsAttentionWarningLimit(3)).toBe(true);
+  });
+
   it("calibrates a neutral pose and reports one face as Attention OK", () => {
     const monitor = new AttentionMonitor();
     calibrate(monitor);

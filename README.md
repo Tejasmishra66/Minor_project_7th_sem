@@ -6,21 +6,21 @@ A resume-based interview platform. Its root implementation uses React/Vite, Fast
 
 | Component | Status | Evidence / Notes |
 |---|---|---|
-| Environment | Partially working | Python 3.13.12, Node 22.16.0, npm 10.9.2, Docker 29.9.2, Compose v5.6.1 available. Project `.venv` created. Native LLM build lacks Windows C++ build tools. |
-| Docker | Working and verified | Backend image rebuilt; PostgreSQL, backend, and confidence are healthy; frontend is running after the forward migration. |
-| PostgreSQL | Working and verified | Existing database is at `0005_question_grounding`; historical rows and volume preserved. |
-| Backend | Working and verified | Rebuilt container healthy; `/health` and `/ready` return 200 at Alembic head. |
+| Environment | Working locally | Docker Desktop and Compose are available; host Python version is not required for the containerized app. Native LLM build remains optional and may require Windows C++ build tools. |
+| Docker | Working and verified | Rebuilt backend and frontend are healthy; PostgreSQL and confidence service are healthy. |
+| PostgreSQL | Working and verified | Existing database is at `0007_voice_speech_metrics`; historical rows and volume preserved. |
+| Backend | Working and verified | `/health` and `/ready` return `ok`; readiness reports Alembic head `0007_voice_speech_metrics`. |
 | Resume parsing | Working and verified | Parser tests cover synthetic text/PDF/DOCX; education and conservative name-candidate extraction included. |
 | Candidate extraction | Working and verified | Synthetic API tests confirm profile/session persistence in SQLite; outputs remain heuristic and unverified facts. |
 | Gemini provider | Working and verified for synthetic data | Actual live generation passed for resume-only, role-only, description-only, and role-plus-description modes; live semantic evaluation and reports also passed in isolated SQLite. |
 | Local Qwen3 model | Optional / not tested | Existing inference implementation and model are preserved; Compose exposes it only under `local-llm` profile. |
 | Question generation | Working and verified for synthetic data | Exactly 5, 7, or 10 grounded questions are validated before persistence. Resume-only omits Role-Specific/job-fit questions; targeted modes require job context plus a matching cited resume skill. |
 | Question persistence | Partially working | Synthetic SQLite API test verifies persistence and retrieval; PostgreSQL persistence not tested. |
-| Frontend | Working and verified by automated checks | Navigation tests, production build, and HTTP response pass. Manual browser click-through remains unverified because the Windows UI helper failed to capture Edge. |
-| Answer evaluation | Working and verified for synthetic data | Ten live Gemini evaluations returned validated scores; answers persisted before evaluation. Confidence and hiring suitability are not assessed. |
-| End-to-end workflow | API verified for synthetic data | Four live Gemini modes, 10 evaluations, two completions/reports, and same-candidate session isolation passed using in-memory SQLite. No live PostgreSQL records were created. |
+| Frontend | Working and verified by automated checks | 38 frontend tests, production build, and HTTP 200 pass. A full live Chrome microphone/camera click-through remains unverified. |
+| Answer evaluation | Working and verified for synthetic data | Non-empty answers are saved and return promptly with `in_progress`; background evaluation persists the result for frontend polling. This improves perceived responsiveness, not Gemini processing time. Confidence and hiring suitability are not assessed. |
+| End-to-end workflow | API verified for synthetic data | Backend API/auth tests cover submissions, retries, persistence, and report behavior using isolated SQLite. No test candidate data was written to the live PostgreSQL database. |
 
-Latest automated results: backend suite **107 passed**; focused API/Gemini/evaluation suite **81 passed**; frontend tests **3 passed**; production build and `docker compose config --quiet` passed. Manual browser click-through is still unverified because the Windows UI helper failed to capture the Edge window.
+Latest targeted automated results: backend API/auth tests **64 passed**; frontend tests **38 passed**; production build and `docker compose config --quiet` passed. Docker services are healthy, `/health` and `/ready` return `ok`, and the frontend returns HTTP 200. Manual browser click-through is still unverified.
 
 Run the Python suite with `.\.venv\Scripts\python.exe -m pytest -q`, frontend navigation tests with `npm --prefix frontend test`, and the production build with `npm --prefix frontend run build`. See [docs/PROJECT_AUDIT.md](docs/PROJECT_AUDIT.md), [docs/DEBUGGING_LOG.md](docs/DEBUGGING_LOG.md), and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for evidence and remaining work.
 
@@ -31,11 +31,13 @@ Run the Python suite with `.\.venv\Scripts\python.exe -m pytest -q`, frontend na
 - Candidate, profile, session, question, answer, and answer-evaluation persistence.
 - Gemini-default question generation with 5, 7, or 10 questions; resume-only interviews omit Role-Specific, while job-targeted interviews include it; local Qwen is optional.
 - Question/session retrieval and written-answer submission from the React UI.
+- Chrome-compatible browser speech recognition for spoken answers; recognized words stay out of the answer field and are sent to the backend only on submission. Approximate pause and speaking-time metrics are computed locally; raw audio is not retained.
+- Optional local camera attention cues; the third distinct warning or hiding the browser tab cancels the active interview and records it in interview history.
 - Gemini semantic answer evaluation with six scored dimensions, specific feedback, an illustrative stronger answer, and a bounded optional follow-up.
 - Explicit interview completion after every primary question has a saved answer; unanswered optional follow-ups can be skipped.
-- Idempotent completion and a persisted report route with honest aggregates over available primary-question evaluations.
+- Idempotent completion and a persisted, interactive report with filters, expandable question feedback, and selectable evaluation dimensions.
 
-Authentication, audio/video interviews, speech-derived confidence, and recruiter reports are not implemented.
+Raw audio/video recording, confidence scoring from speech, and recruiter reports are not implemented. Descriptive pause metrics are approximate and are not confidence or answer-quality scores. Camera attention cues can produce false warnings; camera use is optional.
 
 ## Architecture
 
@@ -132,17 +134,17 @@ docker compose ps
 
 Migration execution is explicit and additive. Existing named volume `postgres-data` is preserved. Never use `docker compose down -v` for routine stopping; it deletes PostgreSQL data. To stop without removing data, run `docker compose down`.
 
-Declared ports: PostgreSQL 5432, optional LLM 8001, confidence 8002, backend 8010, frontend 5173. Readiness requires PostgreSQL at revision `0005_question_grounding`. Gemini key configuration and confidence service are reported as optional dependencies; startup does not call Gemini or wait for its API. Optional Qwen readiness is also diagnostic rather than a frontend-start gate.
+Declared ports: PostgreSQL 5432, optional LLM 8001, confidence 8002, backend 8010, frontend 5173. Readiness requires PostgreSQL at revision `0007_voice_speech_metrics`. Gemini key configuration and confidence service are reported as optional dependencies; startup does not call Gemini or wait for its API. Optional Qwen readiness is also diagnostic rather than a frontend-start gate.
 
-Runtime on 2026-11-28 verified PostgreSQL, backend, confidence service, and frontend running. The backend is healthy at revision `0005_question_grounding`; `/health` and `/ready` return HTTP 200. Synthetic live Gemini API workflows passed in all four context modes. The manual browser click-through remains unverified.
+Runtime on 2026-11-28 verified PostgreSQL, backend, confidence service, and frontend running. The backend was healthy at revision `0005_question_grounding`; `/health` and `/ready` returned HTTP 200. Synthetic live Gemini API workflows passed in all four context modes. The manual browser click-through remains unverified.
 
 ## Database and migrations
 
 Alembic configuration is `database/alembic.ini`; migration scripts live in `database/migrations/versions/`. The backend image sets `ALEMBIC_CONFIG=/app/database/alembic.ini`, so `alembic current`, `alembic history`, and `alembic upgrade head` work from the backend container's `/app` working directory. On the host, use `alembic -c database/alembic.ini ...` from the repository root. `env.py` uses application settings for the database URL and imports the ORM metadata.
 
-Alembic manages PostgreSQL tables for candidates, resume profiles, sessions, questions, answers, integrity violations, and reports. Migration `0002` adds experience details; migration `0003` adds education, question category, and evaluation JSON; migration `0004_semantic_answer_eval` adds interview role/job description, evaluation retry state, and a separate JSON field for prior literal evaluations; migration `0005_question_grounding` adds question citations and grounding type while backfilling legacy rows. Existing answer rows are preserved.
+Alembic manages PostgreSQL tables for candidates, resume profiles, sessions, questions, answers, integrity violations, and reports. Migration `0002` adds experience details; migration `0003` adds education, question category, and evaluation JSON; migration `0004_semantic_answer_eval` adds interview role/job description and evaluation retry state; migration `0005_question_grounding` adds question citations; migration `0006_user_accounts_ownership` adds account ownership; migration `0007_voice_speech_metrics` adds voice-source metadata and descriptive speech metrics. Existing answer rows are preserved.
 
-The project database was previously at `0003_education_answer_eval`; forward-only migrations to `0004_semantic_answer_eval` and `0005_question_grounding` have been applied and readiness reports the current revision. Revision identifiers must fit the existing Alembic `version_num VARCHAR(32)`. Never reset the database or run migration downgrades as a troubleshooting shortcut. The migrations refuse downgrade because it could discard preserved answer history or provenance.
+Migration `0007_voice_speech_metrics` is additive and forward-only; apply it to the existing database without resetting stored data. Revision identifiers must fit the existing Alembic `version_num VARCHAR(32)`. Never reset the database or run migration downgrades as a troubleshooting shortcut.
 
 ## Backend setup
 
@@ -177,15 +179,15 @@ The backend uses an internal provider contract. Gemini is the default and calls 
 
 ### Semantic answer evaluation
 
-Answer submission saves the transcript first and then asks the selected provider to evaluate it against the question, category, difficulty, question skills, extracted profile, target role, job description, and submitted answer. Gemini returns a schema-validated evaluation. The API computes the overall score from six dimensions: technical correctness 25%, conceptual understanding 20%, relevance 15%, completeness 15%, practical application 15%, and written clarity 10%. This weighted score is coaching guidance, not a validated psychometric measure. Written clarity does not measure spoken communication, and text answers do not measure confidence.
+Answer submission saves the transcript first and promptly returns `in_progress` while a background task evaluates it against the question, category, difficulty, question skills, extracted profile, target role, job description, and submitted answer. The task uses a separate database session; the frontend refreshes session state until the schema-validated Gemini evaluation or an unavailable status is stored. This improves perceived responsiveness, not the model provider's processing time. The API computes the overall score from six dimensions: technical correctness 25%, conceptual understanding 20%, relevance 15%, completeness 15%, practical application 15%, and written clarity 10%. This weighted score is coaching guidance, not a validated psychometric measure. Written clarity does not measure spoken communication, and text answers do not measure confidence.
 
 Provider failures leave the submitted answer stored and mark evaluation unavailable; the UI lets the candidate retry or continue without showing a fabricated score. Repeating the same answer reuses a completed evaluation; an in-progress lease prevents concurrent duplicate calls and permits recovery after a stale request. Gemini does not retry evaluation automatically, reducing duplicate free-tier requests. Empty answers are explicitly persisted with a zero result and no Gemini request. Evaluation settings are `ANSWER_EVALUATION_TIMEOUT_SECONDS` (default 60), `ANSWER_EVALUATION_LEASE_SECONDS` (default 120), and `MAX_FOLLOW_UPS_PER_QUESTION` (default 1, maximum 2).
 
 ### Completing an interview and viewing its report
 
-The interview page enables **Complete Interview & View Report** only after every primary question has a saved answer and no answer evaluation is still in progress. Optional follow-ups remain separately stored and evaluated; leaving one unanswered is equivalent to skipping it and never blocks completion or increases the primary question count. `POST /interview/{session_id}/complete` rechecks these conditions on the backend, changes the existing session status to `completed`, and creates or returns the unique persisted `FinalReport`. Repeated completion requests return the same report. `GET /interview/{session_id}/report` serves that report after a page refresh. Its aggregate uses the mean of available, schema-shaped primary-question semantic evaluations; unanswered evaluations are not treated as zero, and no aggregate score is presented if none are available. Follow-up evaluations remain available on the interview session.
+The interview page enables **Complete Interview & View Report** only after every primary question has a saved answer and no answer evaluation is still in progress. Optional follow-ups remain separately stored and evaluated; leaving one unanswered is equivalent to skipping it and never blocks completion or increases the primary question count. `POST /interview/{session_id}/complete` rechecks these conditions on the backend, changes the existing session status to `completed`, and creates or returns the unique persisted `FinalReport`. Repeated completion requests return the same report. `GET /interview/{session_id}/report` serves that report after a page refresh. Its aggregate uses the mean of available, schema-shaped primary-question semantic evaluations; unanswered evaluations are not treated as zero, and no aggregate score is presented if none are available. Follow-up evaluations remain available on the interview session. In camera mode, the third distinct attention warning or a `visibilitychange` to a hidden browser tab calls `POST /interview/{session_id}/cancel`; cancellation is persisted, prevents further answer submissions or completion, and appears in interview history without generating a report.
 
-Gemini can optionally return a follow-up. It is persisted as a child question with `is_followup=true` and `parent_question_id` and does not count toward the primary 5/7/10 interview length. The default per-primary limit is one and follow-up questions cannot recursively create more. The existing confidence service is not used to score written answers; any future speech confidence signal must be separate and based on measurable audio features.
+Voice submissions persist the transcript and approximate pause count, pause duration, and speaking time. The answer API does not return voice transcripts to the frontend. A local Web Audio meter samples microphone activity and discards the raw signal; browser speech recognition may separately use Chrome's speech service. These descriptive metrics are displayed in the interactive report and are not a confidence score. Gemini can optionally return a follow-up. It is persisted as a child question with `is_followup=true` and `parent_question_id` and does not count toward the primary 5/7/10 interview length. The default per-primary limit is one and follow-up questions cannot recursively create more. The existing confidence service is not used to score written answers.
 
 Set `AI_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and a private `GEMINI_API_KEY`. Automated provider tests use mocked responses and do not consume API requests. A synthetic live Gemini workflow was verified on 2026-11-28 across all four context modes; no personal resume was sent.
 
@@ -207,7 +209,7 @@ For a local run, install `llm-service/requirements.txt` in an environment with a
 | `POST /interview/generate` | JSON `{ "candidate_id": 1, "session_id": 1, "count": 5, "job_role": "Backend Engineer", "job_description": "..." }`; count may be 5, 7, or 10 and defaults to 5. Repeated generation conflicts. |
 | `GET /interview/{session_id}` | Session, candidate/profile, questions, and stored evaluation feedback. |
 | `GET /interview/{session_id}/questions` | Stored questions for the session. |
-| `POST /interview/{session_id}/answers` | JSON `{ "question_id": 1, "answer": "..." }`; persists the answer first, then returns semantic evaluation status and feedback. |
+| `POST /interview/{session_id}/answers` | JSON `{ "question_id": 1, "answer": "..." }`; persists the answer and returns promptly with `in_progress` for non-empty answers while evaluation runs. Poll `GET /interview/{session_id}` for completion. |
 | Optional Qwen `GET /health`, `POST /generate-questions` | Model readiness and local generation when `AI_PROVIDER=qwen`. |
 | Confidence `GET /health`, `POST /evaluate-answer` | Health and literal evidence coverage; no semantic or psychological claims. |
 
@@ -300,7 +302,7 @@ Migration `0006_user_accounts_ownership` is additive: it adds account/session ta
 
 ### Current scope and limitations
 
-The dashboard and history use persisted candidate-owned data. Resume edits are saved separately from the extracted snapshot and are used for future interview generation. Learning roadmap, voice interview, speech-to-text/text-to-speech, per-skill longitudinal analytics, email verification, password reset, rate limiting and account recovery are not implemented. Logout revokes the current server-side session. Browser viewport/click-through testing has not been completed in this environment; automated DOM tests and the production build are not substitutes for it. Public SaaS deployment requires a security review, HTTPS and secure cookies, operational monitoring, backup/restore drills, rate limiting, dependency review, and a documented legacy-record linking process.
+The dashboard and history use persisted candidate-owned data. Resume edits are saved separately from the extracted snapshot and are used for future interview generation. Browser speech-to-text and text-to-speech, plus optional local camera attention cues, are implemented; audio/video recording, per-skill longitudinal analytics, email verification, password reset, rate limiting and account recovery are not. Logout revokes the current server-side session. Browser viewport/click-through testing has not been completed in this environment; automated DOM tests and the production build are not substitutes for it. Public SaaS deployment requires a security review, HTTPS and secure cookies, operational monitoring, backup/restore drills, rate limiting, dependency review, and a documented legacy-record linking process.
 
 ### Run the local multi-user app
 

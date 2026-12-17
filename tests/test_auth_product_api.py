@@ -165,6 +165,7 @@ def test_cross_account_and_unclaimed_legacy_records_are_private(api):
     assert client.get(f"/interview/{session_id}").status_code == 404
     assert client.get(f"/interview/{session_id}/report").status_code == 404
     assert client.post(f"/interview/{session_id}/complete", headers={"X-CSRF-Token": second_csrf}).status_code == 404
+    assert client.post(f"/interview/{session_id}/cancel", headers={"X-CSRF-Token": second_csrf}).status_code == 404
     with factory() as db:
         legacy = Candidate(name="Unclaimed Legacy", resume_file_path=None)
         db.add(legacy)

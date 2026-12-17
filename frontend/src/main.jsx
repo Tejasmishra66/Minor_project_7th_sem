@@ -4,6 +4,7 @@ import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useN
 import { nextQuestionIndex, previousQuestionIndex } from "./interviewNavigation.js";
 import { protectedRouteState, validateAuthForm } from "./authHelpers.js";
 import { getSpeechRecognitionConstructor, speakText, stopSpeech } from "./browserSpeech.js";
+import { startSpeechMetricsCapture } from "./speechMetrics.js";
 import { CameraAttentionPanel } from "./cameraAttention.jsx";
 import "./styles.css";
 
@@ -256,7 +257,7 @@ const PUBLIC_FEATURES = [
   { icon: "file", title: "Resume intelligence", text: "Upload a resume, review extracted skills and experience, and ground interview questions in your projects." },
   { icon: "spark", title: "Personalized practice", text: "Generate technical questions from your resume, with optional role and job-description context and a focused interview length." },
   { icon: "mic", title: "Live voice interviews", text: "Hear questions aloud, answer through your microphone, and review or edit the speech transcript before submission." },
-  { icon: "camera", title: "Optional camera mode", text: "Use a local webcam preview with face-presence and approximate head-direction cues. Camera access is optional." },
+  { icon: "camera", title: "Optional camera mode", text: "Use local, approximate attention cues. The third distinct warning cancels the session; cues may be inaccurate and camera use is optional." },
   { icon: "layers", title: "Adaptive follow-ups", text: "When an answer warrants it, receive a follow-up that asks you to clarify or explore the topic further." },
   { icon: "chart", title: "Structured feedback", text: "Review semantic feedback across correctness, understanding, relevance, completeness, application, and written clarity." },
   { icon: "report", title: "Saved reports", text: "Revisit interview history, per-answer feedback, strengths, missing concepts, and improvement suggestions." },
@@ -409,25 +410,97 @@ function DashboardPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   useEffect(() => { requestJson("/dashboard").then(setData).catch((loadError) => setError(loadError.message)); }, []);
-  if (error) return <Page title="Overview"><p className="error-banner" role="alert">{error}</p></Page>;
-  if (!data) return <Page title="Overview"><LoadingState label="Loading your workspace…" /></Page>;
+  if (error) return <Page title="Workspace overview" className="dashboard-page"><p className="error-banner" role="alert">{error}</p></Page>;
+  if (!data) return <Page title="Workspace overview" className="dashboard-page"><LoadingState label="Loading your workspace…" /></Page>;
   const summary = data.summary;
   const firstName = data.user.full_name.split(/\s+/)[0];
-  return <Page eyebrow="OVERVIEW" title={`Good to see you, ${firstName}`} description="Your preparation workspace, all in one place." actions={<Link className="primary-button" to="/prepare"><NavIcon name="spark" /> Prepare an interview</Link>}>
-    <section className="welcome-panel"><div><span className="welcome-icon"><NavIcon name="spark" /></span><div><h2>Make your next interview count.</h2><p>Practice against your resume or tailor questions to a role you’re targeting.</p></div></div><Link to="/prepare" className="text-link">Start preparing <NavIcon name="arrow" /></Link></section>
+  return <Page eyebrow="PRACTICEROOM / WORKSPACE" title="Workspace overview" description={`Good to see you, ${firstName}. Review your preparation activity and pick up where you left off.`} className="dashboard-page">
+    <section className="dashboard-intro" aria-label="Interview preparation">
+      <div className="dashboard-intro-copy">
+        <span className="dashboard-index">PRACTICE WORKSPACE <span>01</span></span>
+        <h2>Build confidence through deliberate practice.</h2>
+        <p>Use your resume to create focused interview sessions, then review structured feedback.</p>
+      </div>
+      <Link to="/prepare" className="dashboard-start-link">Start a session <NavIcon name="arrow" /></Link>
+    </section>
     <div className="stat-grid">
       <StatCard label="Resumes" value={summary.resume_count} caption={summary.resume_count === 1 ? "Profile ready to use" : "Profiles in your workspace"} icon="file" />
       <StatCard label="Interviews" value={summary.interview_count} caption={`${summary.completed_interview_count} completed`} icon="clock" />
       <StatCard label="Average score" value={summary.average_score == null ? "—" : `${summary.average_score}/10`} caption={summary.average_score == null ? "Complete an interview to get a score" : "Across completed reports"} icon="chart" />
     </div>
-    <section className="content-section"><div className="section-heading"><div><p className="eyebrow">YOUR ACTIVITY</p><h2>Recent interviews</h2></div><Link to="/history" className="text-link">View history <NavIcon name="arrow" /></Link></div>
-      {data.recent_interviews.length ? <InterviewList items={data.recent_interviews} /> : <EmptyState icon="clock" title="Your interview history starts here" text="Prepare a resume-based or job-targeted interview to see your progress here." action={<Link className="secondary-button" to="/prepare">Prepare your first interview</Link>} />}
+    <div className="dashboard-insights-grid">
+      <section className="dashboard-score-panel" aria-labelledby="dashboard-score-heading">
+        <div className="dashboard-panel-heading">
+          <div><p className="eyebrow">PERFORMANCE</p><h2 id="dashboard-score-heading">Score trend</h2></div>
+          <span className="dashboard-chart-period">LATEST REPORTS</span>
+        </div>
+        <ScoreTrendChart interviews={data.recent_interviews} />
+      </section>
+      <aside className="dashboard-next-steps" aria-labelledby="dashboard-next-heading">
+        <div className="dashboard-panel-heading"><div><p className="eyebrow">WORKFLOW</p><h2 id="dashboard-next-heading">Next steps</h2></div><span className="dashboard-panel-mark" aria-hidden="true"><NavIcon name="layers" /></span></div>
+        <ol className="dashboard-step-list">
+          <li><Link to="/resumes"><span className="dashboard-step-number">01</span><span className="dashboard-step-copy"><strong>{summary.resume_count ? "Review your profiles" : "Add a resume profile"}</strong><small>{summary.resume_count ? `${summary.resume_count} ${summary.resume_count === 1 ? "profile" : "profiles"} available` : "Start with your experience and skills"}</small></span><NavIcon name="arrow" /></Link></li>
+          <li><Link to="/prepare"><span className="dashboard-step-number">02</span><span className="dashboard-step-copy"><strong>Prepare an interview</strong><small>Choose a role and question set</small></span><NavIcon name="arrow" /></Link></li>
+          <li><Link to="/history"><span className="dashboard-step-number">03</span><span className="dashboard-step-copy"><strong>Review your progress</strong><small>{summary.completed_interview_count ? `${summary.completed_interview_count} completed ${summary.completed_interview_count === 1 ? "report" : "reports"}` : "Reports appear after a session"}</small></span><NavIcon name="arrow" /></Link></li>
+        </ol>
+      </aside>
+    </div>
+    <section className="content-section dashboard-activity">
+      <div className="section-heading"><div><p className="eyebrow">SESSION LOG</p><h2>Recent interviews</h2><p>Your latest practice sessions and reports.</p></div><Link to="/history" className="text-link">All sessions <NavIcon name="arrow" /></Link></div>
+      {data.recent_interviews.length ? <InterviewList items={data.recent_interviews} /> : <EmptyState icon="clock" title="No sessions recorded" text="Your interview history will appear here after your first practice session." action={<Link className="secondary-button" to="/prepare">Create a session <NavIcon name="arrow" /></Link>} />}
     </section>
   </Page>;
 }
 
 function StatCard({ label, value, caption, icon }) {
-  return <article className="stat-card"><span className="stat-icon"><NavIcon name={icon} /></span><span className="stat-label">{label}</span><strong className="stat-value">{value}</strong><span className="stat-caption">{caption}</span></article>;
+  return <article className="stat-card"><span className="stat-label">{label}</span><span className="stat-icon"><NavIcon name={icon} /></span><strong className="stat-value">{value}</strong><span className="stat-caption">{caption}</span></article>;
+}
+
+function ScoreTrendChart({ interviews }) {
+  const scoredInterviews = interviews
+    .filter((item) => item.report_available && Number.isFinite(item.overall_score))
+    .slice()
+    .reverse();
+  const plot = scoredInterviews.map((item, index) => {
+    const score = Math.max(0, Math.min(10, item.overall_score));
+    const x = scoredInterviews.length === 1 ? 330 : 54 + index * (560 / (scoredInterviews.length - 1));
+    const y = 22 + (10 - score) * 12.4;
+    const date = item.started_at ? new Date(item.started_at) : null;
+    const label = date && !Number.isNaN(date.getTime())
+      ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date)
+      : `Session ${index + 1}`;
+    return { x, y, score, label, sessionId: item.session_id };
+  });
+  const line = plot.map((point) => `${point.x},${point.y}`).join(" ");
+  const area = plot.length > 1
+    ? `M ${plot[0].x} 146 L ${plot.map((point) => `${point.x} ${point.y}`).join(" L ")} L ${plot.at(-1).x} 146 Z`
+    : "";
+  const chartDescription = plot.length
+    ? `Scores for ${plot.length} recent completed ${plot.length === 1 ? "interview" : "interviews"}, shown oldest to newest.`
+    : "No scored interview reports yet.";
+
+  return <div className={`dashboard-chart-wrap${plot.length ? "" : " dashboard-chart-empty"}`}>
+    {plot.length ? <>
+      <svg className="dashboard-score-chart" viewBox="0 0 640 194" role="img" aria-label={chartDescription} preserveAspectRatio="none">
+        <defs><linearGradient id="score-area-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#5c8fd0" stopOpacity=".2" /><stop offset="100%" stopColor="#5c8fd0" stopOpacity="0" /></linearGradient></defs>
+        {[22, 84, 146].map((y, index) => <g key={y}><line x1="42" x2="620" y1={y} y2={y} className="dashboard-chart-gridline" /><text x="30" y={y + 3} textAnchor="end" className="dashboard-chart-axis-label">{10 - index * 5}</text></g>)}
+        {area && <path d={area} fill="url(#score-area-fill)" />}
+        {plot.length > 1 && <polyline points={line} className="dashboard-chart-line" />}
+        {plot.map((point) => <g key={point.sessionId}>
+          <title>{point.label}: {point.score.toFixed(1)} out of 10</title>
+          <circle cx={point.x} cy={point.y} r="8" className="dashboard-chart-point-halo" />
+          <circle cx={point.x} cy={point.y} r="4" className="dashboard-chart-point" />
+          <text x={point.x} y={Math.max(14, point.y - 12)} textAnchor="middle" className="dashboard-chart-score">{point.score.toFixed(1)}</text>
+          <text x={point.x} y="174" textAnchor="middle" className="dashboard-chart-date">{point.label}</text>
+        </g>)}
+      </svg>
+      <div className="dashboard-chart-summary"><span><i aria-hidden="true" />Completed interview reports</span><span>{plot.length} {plot.length === 1 ? "report" : "reports"}</span></div>
+    </> : <div className="dashboard-chart-placeholder">
+      <div className="dashboard-chart-empty-mark" aria-hidden="true"><span /><span /><span /><span /><span /></div>
+      <div><strong>Your score history will appear here</strong><p>Complete an interview to see report scores plotted over time.</p></div>
+      <Link to="/prepare">Start practicing <NavIcon name="arrow" /></Link>
+    </div>}
+  </div>;
 }
 
 function LoadingState({ label = "Loading…" }) { return <div className="loading-inline"><span className="spinner" />{label}</div>; }
@@ -441,9 +514,10 @@ function InterviewList({ items }) {
 }
 
 function InterviewRow({ item }) {
-  const setupOnly = item.status !== "completed" && item.question_count === 0;
+  const cancelled = item.status === "cancelled";
+  const setupOnly = item.status === "active" && item.question_count === 0;
   const target = setupOnly ? `/prepare?candidate_id=${item.candidate_id}&session_id=${item.session_id}` : `/interview/${item.session_id}`;
-  return <article className="interview-row"><span className="row-icon"><NavIcon name="file" /></span><div className="row-primary"><strong>{item.job_role || "Resume-based interview"}</strong><span>{item.profile_name} · {item.resume_name}</span></div><span className={`status-pill ${item.status === "completed" ? "status-complete" : "status-active"}`}>{item.status === "completed" ? "Completed" : setupOnly ? "Not started" : "In progress"}</span><span className="row-date">{item.started_at ? new Date(item.started_at).toLocaleDateString() : "—"}</span>{item.overall_score != null && <span className="row-score">{item.overall_score}/10</span>}{item.report_available ? <Link className="row-action" to={`/report/${item.session_id}`}>Report <NavIcon name="arrow" /></Link> : <Link className="row-action" to={target}>{setupOnly ? "Prepare" : "Continue"} <NavIcon name="arrow" /></Link>}</article>;
+  return <article className="interview-row"><span className="row-icon"><NavIcon name="file" /></span><div className="row-primary"><strong>{item.job_role || "Resume-based interview"}</strong><span>{item.profile_name} · {item.resume_name}</span></div><span className={`status-pill ${item.status === "completed" ? "status-complete" : cancelled ? "status-cancelled" : "status-active"}`}>{item.status === "completed" ? "Completed" : cancelled ? "Cancelled" : setupOnly ? "Not started" : "In progress"}</span><span className="row-date">{item.started_at ? new Date(item.started_at).toLocaleDateString() : "—"}</span>{item.overall_score != null && <span className="row-score">{item.overall_score}/10</span>}{item.report_available ? <Link className="row-action" to={`/report/${item.session_id}`}>Report <NavIcon name="arrow" /></Link> : cancelled ? <span className="row-action row-action-muted">Session ended</span> : <Link className="row-action" to={target}>{setupOnly ? "Prepare" : "Continue"} <NavIcon name="arrow" /></Link>}</article>;
 }
 
 function ResumesPage() {
@@ -552,7 +626,7 @@ function PreparePage() {
     {resumes === null ? <LoadingState label="Loading your profiles…" /> : resumes.length === 0 ? <EmptyState title="Add a resume first" text="Your resume profile gives the question generator candidate-specific evidence." action={<Link className="primary-button" to="/resumes">Go to My resumes</Link>} /> : <form className="prepare-form" onSubmit={generate}>
       <section className="form-section"><div className="form-section-heading"><span className="step-number">01</span><div><h2>Choose a resume</h2><p>Questions use the profile you reviewed in My resumes.</p></div></div><label className="field-label" htmlFor="resume-select">Resume profile<select id="resume-select" value={candidateId} onChange={(event) => { setCandidateId(Number(event.target.value)); setSessionId(null); setGenerated(null); }}><option value="">Select a resume</option>{resumes.map((item) => <option key={item.candidate_id} value={item.candidate_id}>{item.name || item.filename || `Resume ${item.candidate_id}`} · {item.skills.length} skills</option>)}</select></label>{selected && <div className="selected-profile"><span className="resume-mini-icon"><NavIcon name="file" /></span><div><strong>{selected.filename || "Resume profile"}</strong><span>{selected.skills.slice(0, 6).join(" · ")}{selected.skills.length > 6 ? ` · +${selected.skills.length - 6} more` : ""}</span></div><Link to="/resumes">Review profile</Link></div>}</section>
       <section className="form-section"><div className="form-section-heading"><span className="step-number">02</span><div><h2>Choose interview context</h2><p>Leave both role fields empty for a resume-only practice session.</p></div></div><label className="field-label" htmlFor="job-role">Target role <span className="optional-label">Optional</span><input id="job-role" value={jobRole} maxLength={100} onChange={(event) => setJobRole(event.target.value)} placeholder="e.g. Python Developer" /></label><label className="field-label" htmlFor="job-description">Job description <span className="optional-label">Optional</span><textarea id="job-description" value={jobDescription} maxLength={8000} rows={6} onChange={(event) => setJobDescription(event.target.value)} placeholder="Paste the role requirements. Only this session's provided context is used." /></label></section>
-      <fieldset className="form-section interview-mode-section"><legend>Choose interview mode</legend><p>Both modes use your existing personalized questions and AI feedback.</p><div className="mode-options"><label className={`mode-option ${interviewMode === "voice" ? "mode-selected" : ""}`}><input type="radio" name="interview-mode" value="voice" checked={interviewMode === "voice"} onChange={() => { setInterviewMode("voice"); setGenerated((previous) => previous ? { ...previous, mode: "voice" } : previous); }} /><span><strong>Voice Interview</strong><small>Spoken questions and microphone answers.</small></span></label><label className={`mode-option ${interviewMode === "camera" ? "mode-selected" : ""}`}><input type="radio" name="interview-mode" value="camera" checked={interviewMode === "camera"} onChange={() => { setInterviewMode("camera"); setGenerated((previous) => previous ? { ...previous, mode: "camera" } : previous); }} /><span><strong>Live Camera Interview</strong><small>Optional local face-presence and approximate head-pose cues.</small></span></label></div></fieldset>
+      <fieldset className="form-section interview-mode-section"><legend>Choose interview mode</legend><p>Both modes use your existing personalized questions and AI feedback.</p><div className="mode-options"><label className={`mode-option ${interviewMode === "voice" ? "mode-selected" : ""}`}><input type="radio" name="interview-mode" value="voice" checked={interviewMode === "voice"} onChange={() => { setInterviewMode("voice"); setGenerated((previous) => previous ? { ...previous, mode: "voice" } : previous); }} /><span><strong>Voice Interview</strong><small>Spoken questions and microphone answers.</small></span></label><label className={`mode-option ${interviewMode === "camera" ? "mode-selected" : ""}`}><input type="radio" name="interview-mode" value="camera" checked={interviewMode === "camera"} onChange={() => { setInterviewMode("camera"); setGenerated((previous) => previous ? { ...previous, mode: "camera" } : previous); }} /><span><strong>Live Camera Interview</strong><small>Optional approximate local cues; the third distinct warning cancels this session.</small></span></label></div></fieldset>
       <section className="form-section form-section-last"><div className="form-section-heading"><span className="step-number">04</span><div><h2>Set interview length</h2><p>Choose a focused practice length.</p></div></div><div className="length-options">{[5, 7, 10].map((length) => <button type="button" key={length} onClick={() => setCount(length)} className={`length-option ${count === length ? "length-selected" : ""}`} aria-pressed={count === length}><strong>{length}</strong><span>questions</span></button>)}</div></section>
       {error && <p className="error-banner" role="alert">{error}</p>}
       {generated ? <div className="generation-success"><span className="success-check">✓</span><div><strong>{generated.questions.length} grounded questions are ready.</strong><p>{generated.mode === "camera" ? "Camera permission and local calibration will be requested when you start." : "Review the evidence before you begin. You can always come back to your saved answers."}</p></div><Link className="primary-button" to={`/interview/${generated.session_id}?mode=${generated.mode}`}>Start interview <NavIcon name="arrow" /></Link></div> : <button className="primary-button prepare-submit" type="submit" disabled={busy || !candidateId}>{busy ? "Preparing grounded questions…" : `Generate ${count} interview questions`}</button>}
@@ -560,35 +634,88 @@ function PreparePage() {
   </Page>;
 }
 
-function VoiceAnswerControls({ answer, onTranscript, onSpeak, onStopSpeech, speechState, questionId }) {
+function VoiceAnswerControls({
+  answer,
+  voiceAnswer,
+  savedVoiceAnswer,
+  onTranscript,
+  onCaptureComplete,
+  onRecordingStart,
+  onSpeak,
+  onStopSpeech,
+  speechState,
+  questionId,
+}) {
   const recognitionRef = useRef(null);
+  const captureRef = useRef(null);
+  const captureSessionRef = useRef(0);
+  const captureFinalizedRef = useRef(true);
+  const transcriptRef = useRef("");
   const [listening, setListening] = useState(false);
   const [notice, setNotice] = useState("");
   const supported = Boolean(getSpeechRecognitionConstructor());
 
   useEffect(() => () => {
+    captureSessionRef.current += 1;
     try { recognitionRef.current?.stop?.(); } catch { /* Recognition may already have stopped. */ }
+    const capture = captureRef.current;
+    captureRef.current = null;
+    if (capture) void capture.stop();
   }, [questionId]);
 
-  function startListening() {
+  async function finishCapture() {
+    if (captureFinalizedRef.current) return;
+    captureFinalizedRef.current = true;
+    const capture = captureRef.current;
+    captureRef.current = null;
+    let speechMetrics = null;
+    try {
+      if (capture) speechMetrics = await capture.stop();
+    } catch {
+      setNotice("Your spoken answer was captured, but local pause metrics could not be finished.");
+    }
+    onCaptureComplete({
+      transcript: transcriptRef.current.trim(),
+      speechMetrics,
+    });
+  }
+
+  async function startListening() {
     const Recognition = getSpeechRecognitionConstructor();
     if (!Recognition) {
       setNotice("Speech recognition is not supported in this browser. Type your answer below.");
       return;
     }
     setNotice("");
+    onRecordingStart();
+    transcriptRef.current = "";
+    captureFinalizedRef.current = false;
+    const captureSession = ++captureSessionRef.current;
+    try {
+      captureRef.current = await startSpeechMetricsCapture();
+    } catch {
+      setNotice("Local pause metrics are unavailable; speech recognition can still capture your answer.");
+    }
+    if (captureSession !== captureSessionRef.current) {
+      const capture = captureRef.current;
+      captureRef.current = null;
+      if (capture) void capture.stop();
+      return;
+    }
     const recognition = new Recognition();
     recognitionRef.current = recognition;
-    recognition.lang = "en-US";
+    recognition.lang = window.navigator.language || "en-US";
     recognition.continuous = false;
     recognition.interimResults = true;
     recognition.onstart = () => setListening(true);
     recognition.onresult = (event) => {
       const transcript = Array.from(event.results || []).map((result) => result[0]?.transcript || "").join(" ").trim();
-      if (transcript) onTranscript(transcript);
+      if (transcript) {
+        transcriptRef.current = transcript;
+        onTranscript(transcript);
+      }
     };
-    recognition.onerror = (event) => {
-      setListening(false);
+    recognition.onerror = async (event) => {
       const messages = {
         "not-allowed": "Microphone access was denied. Allow microphone access in your browser settings or type your answer below.",
         "service-not-allowed": "The browser speech service is unavailable. Type your answer below.",
@@ -597,18 +724,23 @@ function VoiceAnswerControls({ answer, onTranscript, onSpeak, onStopSpeech, spee
         "no-speech": "No speech was detected. Try again or type your answer below.",
       };
       setNotice(messages[event.error] || "Speech recognition stopped. You can try again or type your answer below.");
+      await finishCapture();
+      setListening(false);
     };
-    recognition.onend = () => setListening(false);
+    recognition.onend = async () => {
+      await finishCapture();
+      setListening(false);
+    };
     try { recognition.start(); }
     catch {
-      setListening(false);
       setNotice("The microphone could not start. Check browser permission or type your answer below.");
+      await finishCapture();
+      setListening(false);
     }
   }
 
   function stopListening() {
     recognitionRef.current?.stop?.();
-    setListening(false);
   }
 
   return <div className="voice-controls" aria-label="Voice answer controls">
@@ -619,9 +751,21 @@ function VoiceAnswerControls({ answer, onTranscript, onSpeak, onStopSpeech, spee
       <button type="button" className="secondary-button" onClick={onSpeak}>Replay question</button>
       <button type="button" className="secondary-button" onClick={onStopSpeech}>Stop speech</button>
     </div>
-    <p className="voice-hint" role="status">{listening ? "Listening. Speak your answer, then review the transcript below." : speechState === "speaking" ? "The interviewer is speaking. You can stop playback at any time." : speechState === "starting" ? "Starting question playback…" : "Your transcript stays editable. You can also type your answer."}</p>
+    <p className="voice-hint" role="status">{listening
+      ? "Listening. Your transcript stays hidden and is sent only when you submit."
+      : voiceAnswer
+        ? `Voice answer ready to submit · ${voiceAnswer.trim().split(/\s+/).length} words · transcript hidden`
+        : savedVoiceAnswer
+          ? "A spoken answer is saved for this question. Its transcript stays hidden."
+          : speechState === "speaking"
+            ? "The interviewer is speaking. You can stop playback at any time."
+            : speechState === "starting"
+              ? "Starting question playback…"
+              : answer.trim()
+                ? "Type your answer below, or replace it with a hidden voice transcript."
+                : "Speak your answer without displaying the transcript, or type it below."}</p>
+    {!listening && <p className="voice-browser-note">Chrome speech recognition may use Chrome’s speech service. Pause timing is measured locally; raw audio is discarded. Only the transcript and approximate pause/speaking metrics are sent when you submit.</p>}
     {notice && <p className="voice-notice" role="alert">{notice}</p>}
-    {answer.trim() && <p className="transcript-ready" role="status">Transcript ready to review · {answer.trim().split(/\s+/).length} words</p>}
   </div>;
 }
 
@@ -632,6 +776,10 @@ function InterviewPage() {
   const [cameraMode, setCameraMode] = useState(interviewSearchParams.get("mode") === "camera");
   const [interviewStarted, setInterviewStarted] = useState(interviewSearchParams.get("mode") !== "camera");
   const [attentionWarningCount, setAttentionWarningCount] = useState(0);
+  const [attentionCancelState, setAttentionCancelState] = useState("none");
+  const [attentionCancelError, setAttentionCancelError] = useState("");
+  const attentionCancelLockRef = useRef(false);
+  const pendingFollowupSpeechRef = useRef(null);
   const [speechState, setSpeechState] = useState("idle");
   const speechMountedRef = useRef(true);
   useEffect(() => {
@@ -643,6 +791,7 @@ function InterviewPage() {
   }, []);
   const [interview, setInterview] = useState(null);
   const [answers, setAnswers] = useState({});
+  const [voiceAnswers, setVoiceAnswers] = useState({});
   const [skippedFollowups, setSkippedFollowups] = useState({});
   const [error, setError] = useState("");
   const [busyQuestion, setBusyQuestion] = useState(null);
@@ -650,11 +799,50 @@ function InterviewPage() {
   const [evaluationNotice, setEvaluationNotice] = useState("");
   const [currentIndex, setCurrentIndex] = useState(0);
   const [confirmingQuestionId, setConfirmingQuestionId] = useState(null);
+  const [cancelReason, setCancelReason] = useState("attention_limit");
+
+  async function cancelInterview(reason = "attention_limit") {
+    if (attentionCancelLockRef.current) return;
+    attentionCancelLockRef.current = true;
+    setCancelReason(reason);
+    setAttentionCancelState("saving");
+    setAttentionCancelError("");
+    try {
+      await requestJson(`/interview/${sessionId}/cancel`, { method: "POST" });
+      setInterview((previous) => previous ? { ...previous, status: "cancelled" } : previous);
+      setAttentionCancelState("cancelled");
+    } catch (cancelError) {
+      attentionCancelLockRef.current = false;
+      setAttentionCancelError(cancelError.message);
+      setAttentionCancelState("failed");
+    }
+  }
 
   async function loadInterview(advanceToUnanswered = false) {
     try {
       const result = await requestJson(`/interview/${sessionId}`);
       setInterview(result);
+      if (!result.questions.some((question) =>
+        question.answers?.at(-1)?.evaluation_status === "in_progress",
+      )) setEvaluationNotice("");
+      if (pendingFollowupSpeechRef.current !== null) {
+        const parentQuestionId = pendingFollowupSpeechRef.current;
+        const parentQuestion = result.questions.find((question) => question.id === parentQuestionId);
+        const followup = result.questions.find((question) =>
+          question.is_followup && question.parent_question_id === parentQuestionId,
+        );
+        if (followup) {
+          pendingFollowupSpeechRef.current = null;
+          playQuestion(followup.question);
+        } else if (parentQuestion?.answers?.at(-1)?.evaluation_status !== "in_progress") {
+          pendingFollowupSpeechRef.current = null;
+        }
+      }
+      if (result.status === "cancelled") {
+        attentionCancelLockRef.current = true;
+        setAttentionCancelState("cancelled");
+        setCameraMode(false);
+      }
       if (result.status === "completed") {
         setCameraMode(false);
         setInterviewStarted(true);
@@ -665,9 +853,9 @@ function InterviewPage() {
         setCurrentIndex(nextUnanswered >= 0 ? nextUnanswered : Math.max(0, primaryQuestions.length - 1));
       }
       setAnswers(Object.fromEntries(primaryQuestions.flatMap((question) => question.answers?.length
-        ? [[question.id, question.answers.at(-1).answer || ""]] : []).concat(
+        ? [[question.id, question.answers.at(-1).voice_input ? "" : question.answers.at(-1).answer || ""]] : []).concat(
         result.questions.filter((question) => question.is_followup).flatMap((question) => question.answers?.length
-          ? [[question.id, question.answers.at(-1).answer || ""]] : []),
+          ? [[question.id, question.answers.at(-1).voice_input ? "" : question.answers.at(-1).answer || ""]] : []),
       )));
       setError("");
     } catch (loadError) { setError(loadError.message); }
@@ -707,15 +895,31 @@ function InterviewPage() {
 
   async function submitAnswer(questionId) {
     setBusyQuestion(questionId);
+    pendingFollowupSpeechRef.current = questionId;
     setError("");
+    const capturedVoice = voiceAnswers[questionId];
+    const isVoiceInput = Boolean(capturedVoice?.transcript?.trim());
     try {
       const result = await requestJson(`/interview/${sessionId}/answers`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question_id: questionId, answer: answers[questionId] || "" }),
+        body: JSON.stringify({
+          question_id: questionId,
+          answer: isVoiceInput ? capturedVoice.transcript.trim() : answers[questionId] || "",
+          voice_input: isVoiceInput,
+          speech_metrics: isVoiceInput ? capturedVoice.speechMetrics : null,
+        }),
       });
-      setEvaluationNotice(result.message || "");
-      if (result.follow_up_question?.question) playQuestion(result.follow_up_question.question);
+      setEvaluationNotice(result.evaluation_status === "in_progress" ? result.message || "" : "");
+      setVoiceAnswers((previous) => {
+        const next = { ...previous };
+        delete next[questionId];
+        return next;
+      });
+      if (result.follow_up_question?.question) {
+        pendingFollowupSpeechRef.current = null;
+        playQuestion(result.follow_up_question.question);
+      }
       setConfirmingQuestionId(null);
       await loadInterview(true);
     } catch (submitError) { setError(submitError.message); }
@@ -754,6 +958,24 @@ function InterviewPage() {
   }
 
   return <Page title={cameraMode ? "Live camera interview" : "Voice interview"} eyebrow="PRACTICEROOM SESSION" description={`Session ${sessionId} · AI feedback is practice guidance. Written clarity reflects the submitted text; confidence and spoken communication are not assessed.`} className={`interview-page ${cameraMode ? "camera-interview-page" : "voice-interview-page"}`}>
+    {attentionCancelState !== "none" ? <section className={`interview-cancel-panel ${attentionCancelState === "failed" ? "interview-cancel-panel-error" : ""}`} role={attentionCancelState === "failed" ? "alert" : "status"}>
+      <span className="cancel-status-icon" aria-hidden="true">{attentionCancelState === "saving" ? "…" : attentionCancelState === "failed" ? "!" : "×"}</span>
+      <div><p className="eyebrow">INTERVIEW ENDED</p><h2>{attentionCancelState === "saving" ? "Cancelling this interview…" : attentionCancelState === "failed" ? "Cancellation could not be saved" : "This interview was cancelled"}</h2>
+        <p>{attentionCancelState === "saving"
+          ? cancelReason === "tab_hidden"
+            ? "The browser tab became hidden. The camera is off while we save the session status."
+            : "The third camera attention reminder was reached. The camera is off while we save the session status."
+          : attentionCancelState === "failed"
+            ? `The interview was stopped in this browser, but the server did not confirm cancellation. ${attentionCancelError}`
+            : interview?.status === "cancelled"
+              ? "This session is closed and cannot accept more answers. Camera attention cues are approximate and may be incorrect."
+              : cancelReason === "tab_hidden"
+                ? "The browser tab became hidden. This session is closed and cannot accept more answers."
+                : "The third camera attention reminder was reached. This session is closed and cannot accept more answers."}</p>
+        {attentionCancelState === "failed" && <button className="secondary-button" type="button" onClick={() => cancelInterview(cancelReason)}>Retry saving cancellation</button>}
+        {attentionCancelState === "cancelled" && <Link className="primary-button" to="/history">Return to interview history</Link>}
+      </div>
+    </section> : <>
     {error && <p className="error" role="alert">{error}</p>}
     {evaluationNotice && <p className="evaluation-notice" role="status">{evaluationNotice}</p>}
     <div className={`interview-stage ${cameraMode ? "camera-interview-stage" : "voice-interview-stage"}`}>
@@ -765,6 +987,8 @@ function InterviewPage() {
         setInterviewSearchParams({}, { replace: true });
       }}
       onWarningCount={setAttentionWarningCount}
+      onWarningLimitReached={() => cancelInterview("attention_limit")}
+      onTabHidden={() => cancelInterview("tab_hidden")}
     /></aside>}
     <div className="interview-stage-main">
     {cameraMode && !interviewStarted && <div className="camera-start-hint" role="status"><span className="status-dot" /> Enable and calibrate your camera to begin. You can switch to voice-only mode at any time.</div>}
@@ -784,11 +1008,40 @@ function InterviewPage() {
         const retryAllowed = saved?.evaluation_status === "unavailable" || saved?.evaluation_status === "legacy";
         const canSubmit = !saved || retryAllowed;
         return <>
-          <label htmlFor={`answer-${item.id}`}>{label}</label>
-          <textarea id={`answer-${item.id}`} maxLength={10000} rows={5} value={answers[item.id] || ""} onChange={(event) => setAnswers((previous) => ({ ...previous, [item.id]: event.target.value }))} />
+          <label htmlFor={`answer-${item.id}`}>{label} <span className="optional-label">Type instead</span></label>
+          <textarea id={`answer-${item.id}`} maxLength={10000} rows={5} value={answers[item.id] || ""} onChange={(event) => {
+            setAnswers((previous) => ({ ...previous, [item.id]: event.target.value }));
+            setVoiceAnswers((previous) => {
+              const next = { ...previous };
+              delete next[item.id];
+              return next;
+            });
+          }} />
           <VoiceAnswerControls
             answer={answers[item.id] || ""}
-            onTranscript={(transcript) => setAnswers((previous) => ({ ...previous, [item.id]: transcript }))}
+            voiceAnswer={voiceAnswers[item.id]?.transcript || ""}
+            savedVoiceAnswer={Boolean(saved?.voice_input)}
+            onRecordingStart={() => {
+              setAnswers((previous) => ({ ...previous, [item.id]: "" }));
+              setVoiceAnswers((previous) => {
+                const next = { ...previous };
+                delete next[item.id];
+                return next;
+              });
+            }}
+            onTranscript={(transcript) => {
+              setVoiceAnswers((previous) => ({
+                ...previous,
+                [item.id]: { ...previous[item.id], transcript },
+              }));
+            }}
+            onCaptureComplete={({ transcript, speechMetrics }) => {
+              if (!transcript) return;
+              setVoiceAnswers((previous) => ({
+                ...previous,
+                [item.id]: { transcript, speechMetrics },
+              }));
+            }}
             onSpeak={() => { if (!playQuestion(item.question)) setError("Spoken playback is unavailable in this browser. You can still read and answer the question."); }}
             onStopSpeech={stopQuestionSpeech}
             speechState={speechState}
@@ -796,8 +1049,8 @@ function InterviewPage() {
           />
           {saved?.evaluation_status === "in_progress" && <p role="status">Evaluation is in progress. Your answer is saved. You can continue to the next question.</p>}
           {canSubmit && (confirmingQuestionId === item.id
-            ? <div className="answer-confirmation" role="group" aria-label="Confirm answer submission"><span>Submit this reviewed answer for AI evaluation?</span><button type="button" disabled={busyQuestion === item.id} onClick={() => submitAnswer(item.id)}>{busyQuestion === item.id ? "Saving and evaluating…" : "Confirm & submit"}</button><button type="button" className="secondary-button" onClick={() => setConfirmingQuestionId(null)}>Keep editing</button></div>
-            : <button type="button" disabled={busyQuestion === item.id || (!retryAllowed && !(answers[item.id] || "").trim())} onClick={() => setConfirmingQuestionId(item.id)}>{saved?.evaluation_status === "legacy" ? "Review evaluation" : retryAllowed ? "Review retry" : "Review & submit answer"}</button>)}
+            ? <div className="answer-confirmation" role="group" aria-label="Confirm answer submission"><span>{voiceAnswers[item.id]?.transcript ? "Submit captured voice answer? The transcript remains hidden." : "Submit this answer for AI evaluation?"}</span><button type="button" disabled={busyQuestion === item.id} onClick={() => submitAnswer(item.id)}>{busyQuestion === item.id ? "Saving and evaluating…" : "Confirm & submit"}</button><button type="button" className="secondary-button" onClick={() => setConfirmingQuestionId(null)}>Keep editing</button></div>
+            : <button type="button" disabled={busyQuestion === item.id || (!(answers[item.id] || "").trim() && !(voiceAnswers[item.id]?.transcript || "").trim())} onClick={() => setConfirmingQuestionId(item.id)}>{saved?.evaluation_status === "legacy" ? "Review evaluation" : retryAllowed ? "Review retry" : "Review & submit answer"}</button>)}
         </>;
       };
       return <section className="question-card" key={question.id}>
@@ -835,6 +1088,7 @@ function InterviewPage() {
     </>}
     </div>
     </div>
+    </>}
   </Page>;
 }
 
@@ -843,8 +1097,15 @@ function ReportPage() {
   const [report, setReport] = useState(null);
   const [sessionContext, setSessionContext] = useState(null);
   const [error, setError] = useState("");
+  const [feedbackFilter, setFeedbackFilter] = useState("all");
+  const [selectedDimension, setSelectedDimension] = useState("");
   useEffect(() => {
     let active = true;
+    setReport(null);
+    setSessionContext(null);
+    setError("");
+    setFeedbackFilter("all");
+    setSelectedDimension("");
     requestJson(`/interview/${sessionId}/report`)
       .then((result) => { if (active) setReport(result); })
       .catch((loadError) => { if (active) setError(loadError.message); });
@@ -853,6 +1114,15 @@ function ReportPage() {
       .catch(() => {});
     return () => { active = false; };
   }, [sessionId]);
+
+  const questionResults = report?.summary.question_results || [];
+  const visibleQuestionResults = questionResults.filter((item) => {
+    if (feedbackFilter === "scored") return Boolean(item.evaluation);
+    if (feedbackFilter === "unavailable") return !item.evaluation;
+    return true;
+  });
+  const sessionQuestions = sessionContext?.questions || [];
+  const dimensionScores = report?.summary.dimension_scores || {};
 
   return <Page title="Interview performance report">
     {error && <p className="error" role="alert">{error}</p>}
@@ -866,30 +1136,51 @@ function ReportPage() {
     </section>}
     {report && <>
       <section className="report-summary">
-        <p className="eyebrow">Session {sessionId} · completed</p>
-        {typeof report.overall_score === "number"
-          ? <h2>Overall semantic score: {report.overall_score}/10</h2>
-          : <h2>Overall score unavailable</h2>}
-        {report.summary.overall_score === null && <p>No semantic evaluations were available, so an overall score was not calculated.</p>}
-        <p>{report.summary.primary_answered_count} of {report.summary.primary_question_count} primary questions answered · {report.summary.semantic_evaluation_count} semantic evaluations available</p>
+        <div className="report-overview-heading"><div><p className="eyebrow">SESSION {sessionId} · COMPLETED</p>
+          {typeof report.overall_score === "number"
+            ? <h2>Overall semantic score: {report.overall_score}/10</h2>
+            : <h2>Overall score unavailable</h2>}
+          {report.summary.overall_score === null && <p>No semantic evaluations were available, so an overall score was not calculated.</p>}
+        </div><span className="report-completion-mark" aria-hidden="true">✓</span></div>
+        <div className="report-stat-row"><div><strong>{report.summary.primary_answered_count}/{report.summary.primary_question_count}</strong><span>primary answers saved</span></div><div><strong>{report.summary.semantic_evaluation_count}</strong><span>evaluations available</span></div>{report.generated_at && <div><strong>{new Date(report.generated_at).toLocaleDateString()}</strong><span>report created</span></div>}</div>
         {report.summary.evaluation_unavailable_count > 0 && <p>{report.summary.evaluation_unavailable_count} primary answers have no semantic score. Saved answers are preserved.</p>}
-        {report.summary.dimension_scores && <div className="score-grid">{Object.entries(report.summary.dimension_scores).map(([dimension, score]) => <div key={dimension}><span>{dimension.replaceAll("_", " ")}</span><strong>{score}/10</strong></div>)}</div>}
+        {Object.keys(dimensionScores).length > 0 && <>
+          <div className="report-dimension-grid" aria-label="Interactive evaluation dimension scores">{Object.entries(dimensionScores).map(([dimension, score]) => <button type="button" className={`report-dimension ${selectedDimension === dimension ? "report-dimension-selected" : ""}`} key={dimension} aria-pressed={selectedDimension === dimension} onClick={() => setSelectedDimension((current) => current === dimension ? "" : dimension)}>
+            <span>{dimension.replaceAll("_", " ")}</span><strong>{score}/10</strong><progress max="10" value={score} aria-label={`${dimension.replaceAll("_", " ")} score ${score} out of 10`} />
+          </button>)}</div>
+          {selectedDimension && <p className="report-dimension-note" role="status">Showing the {selectedDimension.replaceAll("_", " ")} score for each evaluated answer below. Select the score again to clear.</p>}
+        </>}
       </section>
-      <h2>Question feedback</h2>
-      {report.summary.question_results.map((item) => <article className="report-question" key={item.question_id}>
-        <p className="eyebrow">{item.category || "Interview question"} · {item.difficulty} · {item.evaluation_status}</p>
-        <GroundingFacts facts={item.supporting_facts} />
-        {item.evaluation
-          ? <EvaluationPanel answer={{ evaluation: item.evaluation, evaluation_status: item.evaluation_status }} />
-          : <p>No semantic score is available for this answer.</p>}
-      </article>)}
+      <div className="report-feedback-heading"><div><p className="eyebrow">ANSWER-BY-ANSWER</p><h2>Question feedback</h2></div><label>Show<select aria-label="Filter question feedback" value={feedbackFilter} onChange={(event) => setFeedbackFilter(event.target.value)}><option value="all">All questions</option><option value="scored">Scored answers</option><option value="unavailable">Needs review</option></select></label></div>
+      <p className="report-result-count" role="status">Showing {visibleQuestionResults.length} of {questionResults.length} primary questions</p>
+      {visibleQuestionResults.map((item, index) => {
+        const sessionQuestion = sessionQuestions.find((question) => question.id === item.question_id);
+        const questionText = sessionQuestion?.question;
+        const submittedAnswer = sessionQuestion?.answers?.at(-1);
+        const activeScore = selectedDimension ? item.evaluation?.[selectedDimension] : null;
+        const questionNumber = questionResults.findIndex((result) => result.question_id === item.question_id) + 1;
+        return <details className="report-question" key={item.question_id}>
+          <summary><span className="report-question-title"><small>QUESTION {questionNumber} · {item.category || "Interview question"}</small><strong>{questionText || `Question ${item.question_id}`}</strong></span><span className={`report-question-score ${item.evaluation ? "" : "report-question-score-muted"}`}>{activeScore != null ? `${activeScore}/10` : item.evaluation ? `${item.evaluation.overall_score}/10` : "No score"}</span></summary>
+          <div className="report-question-content"><p className="eyebrow">{item.difficulty} · {item.evaluation_status}</p><GroundingFacts facts={item.supporting_facts} />
+            {submittedAnswer?.voice_input && <SpeechMetricsPanel metrics={submittedAnswer.speech_metrics} />}
+            {item.evaluation
+              ? <EvaluationPanel answer={{ evaluation: item.evaluation, evaluation_status: item.evaluation_status }} />
+              : <p>No semantic score is available for this answer.</p>}
+          </div>
+        </details>;
+      })}
+      {visibleQuestionResults.length === 0 && <EmptyState title="No questions in this filter" text="Choose another feedback filter to see the rest of this report." />}
       {report.summary.follow_up_results?.length > 0 && <>
         <h2>Optional follow-up feedback</h2>
         {report.summary.follow_up_results.map((item) => <article className="report-question" key={item.question_id}>
-          <p className="eyebrow">Follow-up for question {item.parent_question_id} · {item.evaluation_status}</p>
-          {item.evaluation
-            ? <EvaluationPanel answer={{ evaluation: item.evaluation, evaluation_status: item.evaluation_status }} />
-            : <p>{item.answer_id ? "An answer was saved, but semantic evaluation is not available." : "No answer was submitted for this optional follow-up."}</p>}
+          <details><summary><span className="report-question-title"><small>FOLLOW-UP FOR QUESTION {item.parent_question_id}</small><strong>{sessionQuestions.find((question) => question.id === item.question_id)?.question || `Follow-up ${item.question_id}`}</strong></span><span className="report-question-score">{item.evaluation ? `${item.evaluation.overall_score}/10` : "No score"}</span></summary>
+            <div className="report-question-content"><p className="eyebrow">{item.evaluation_status}</p>
+              {sessionQuestions.find((question) => question.id === item.question_id)?.answers?.at(-1)?.voice_input
+                && <SpeechMetricsPanel metrics={sessionQuestions.find((question) => question.id === item.question_id)?.answers?.at(-1)?.speech_metrics} />}
+              {item.evaluation
+              ? <EvaluationPanel answer={{ evaluation: item.evaluation, evaluation_status: item.evaluation_status }} />
+              : <p>{item.answer_id ? "An answer was saved, but semantic evaluation is not available." : "No answer was submitted for this optional follow-up."}</p>}</div>
+          </details>
         </article>)}
       </>}
       <Link className="button-link" to={`/interview/${sessionId}`}>Review interview answers</Link>
@@ -910,7 +1201,7 @@ function HistoryPage() {
       .then(setData).catch((loadError) => setError(loadError.message));
   }, [status, sort, page]);
   return <Page eyebrow="YOUR INTERVIEWS" title="Interview history" description="Resume a practice session or revisit a completed report.">
-    <div className="history-controls"><label>Status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="all">All interviews</option><option value="active">In progress</option><option value="completed">Completed</option></select></label><label>Sort<select value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label></div>
+    <div className="history-controls"><label>Status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="all">All interviews</option><option value="active">In progress</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></label><label>Sort<select value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label></div>
     {error && <p className="error-banner" role="alert">{error}</p>}{!data && !error ? <LoadingState label="Loading your interview history…" /> : data?.items.length ? <><InterviewList items={data.items} /><div className="pagination"><span>Showing {((page - 1) * pageSize) + 1}–{Math.min(page * pageSize, data.total)} of {data.total}</span><div><button className="secondary-button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button><button className="secondary-button" disabled={page * pageSize >= data.total} onClick={() => setPage((value) => value + 1)}>Next</button></div></div></> : data && <EmptyState title="No interviews match this view" text="Try another filter or prepare a new practice interview." action={<Link className="primary-button" to="/prepare">Prepare interview</Link>} />}
   </Page>;
 }
@@ -1001,6 +1292,21 @@ function EvaluationPanel({ answer }) {
     {evaluation.stronger_answer_example && <div><strong>Example of a stronger answer</strong><p>{evaluation.stronger_answer_example}</p></div>}
     {evaluation.follow_up_recommended && <p className="follow-up-label">An optional follow-up question is available below.</p>}
     <small>Scores are AI-generated guidance. Written clarity is not spoken communication skill; confidence is not measured.</small>
+  </section>;
+}
+
+function SpeechMetricsPanel({ metrics }) {
+  if (!metrics) return null;
+  const items = [
+    ["Pauses", metrics.pause_count],
+    ["Total pause time", `${metrics.total_pause_seconds.toFixed(2)}s`],
+    ["Longest pause", `${metrics.longest_pause_seconds.toFixed(2)}s`],
+    ["Speaking time", `${metrics.speaking_duration_seconds.toFixed(2)}s`],
+  ];
+  return <section className="speech-metrics" aria-label="Descriptive speech metrics">
+    <p className="eyebrow">SPEAKING PATTERN · APPROXIMATE</p>
+    <div className="speech-metric-grid">{items.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
+    <small>Measured locally from microphone activity. These observations are not a confidence score or an assessment of answer quality.</small>
   </section>;
 }
 

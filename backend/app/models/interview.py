@@ -60,6 +60,8 @@ class Answer(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     question_id: Mapped[int] = mapped_column(ForeignKey("questions_asked.id"))
     transcript_text: Mapped[str] = mapped_column(Text)
+    voice_input: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    speech_metrics_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     completeness_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     uncertainty: Mapped[float | None] = mapped_column(Float, nullable=True)
     decision: Mapped[str | None] = mapped_column(String(32), nullable=True)

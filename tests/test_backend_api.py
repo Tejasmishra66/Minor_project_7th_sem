@@ -48,6 +48,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             session.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    monkeypatch.setattr("app.main.SessionLocal", TestingSession)
     app.dependency_overrides[get_current_user] = lambda: User(id=1, email="tester@example.test", full_name="Synthetic Tester", password_hash="test-only")
     monkeypatch.setattr("app.main.UPLOAD_DIR", tmp_path / "stored")
     with TestClient(app) as test_client:
@@ -387,9 +388,8 @@ def test_generate_questions_persist_retrieve_and_save_answer(client, monkeypatch
         "question_id": first_question["id"], "answer": "I used Python to build it.",
     })
     assert answer_result.status_code == 200, answer_result.text
-    assert answer_result.json()["evaluation"]["overall_score"] == 7.5
-    assert answer_result.json()["evaluation_status"] == "completed"
-    assert answer_result.json()["follow_up_question"]["is_followup"] is True
+    assert answer_result.json()["evaluation"] is None
+    assert answer_result.json()["evaluation_status"] == "in_progress"
     assert provider.evaluation_context["target_job_role"] == "Backend Engineer"
     assert provider.evaluation_context["job_description"] is None
     assert provider.evaluation_context["candidate_answer"] == "I used Python to build it."
@@ -419,6 +419,61 @@ def test_generate_questions_persist_retrieve_and_save_answer(client, monkeypatch
         assert saved_answer is not None
         assert saved_answer.evaluation_json["technical_correctness"] == 8
         assert saved_answer.evaluation_status == "completed"
+
+
+def test_voice_answer_transcript_stays_private_and_descriptive_metrics_are_persisted(client):
+    api, session_factory = client
+    provider = FakeQuestionProvider()
+    app.dependency_overrides[get_ai_provider] = lambda: provider
+    with session_factory() as session:
+        _, session_ids = add_candidate_and_sessions(session)
+        question = QuestionAsked(
+            session_id=session_ids[0],
+            question_text="How did you validate the project?",
+            expected_concepts=["Python"],
+            difficulty="medium",
+            category="Project",
+            is_followup=False,
+        )
+        session.add(question)
+        session.commit()
+        question_id = question.id
+
+    spoken_answer = "I tested the service with a focused suite."
+    metrics = {
+        "pause_count": 2,
+        "total_pause_seconds": 3.2,
+        "longest_pause_seconds": 2.1,
+        "speaking_duration_seconds": 14.6,
+    }
+    submitted = api.post(f"/interview/{session_ids[0]}/answers", json={
+        "question_id": question_id,
+        "answer": spoken_answer,
+        "voice_input": True,
+        "speech_metrics": metrics,
+    })
+    assert submitted.status_code == 200, submitted.text
+    assert spoken_answer not in submitted.text
+
+    interview = api.get(f"/interview/{session_ids[0]}")
+    assert interview.status_code == 200
+    saved_answer = interview.json()["questions"][0]["answers"][0]
+    assert saved_answer["answer"] is None
+    assert saved_answer["voice_input"] is True
+    assert saved_answer["speech_metrics"] == metrics
+    assert spoken_answer not in interview.text
+    with session_factory() as session:
+        stored = session.scalar(select(Answer).where(Answer.question_id == question_id))
+        assert stored.transcript_text == spoken_answer
+        assert stored.voice_input is True
+        assert stored.speech_metrics_json == metrics
+
+    invalid_metrics = api.post(f"/interview/{session_ids[0]}/answers", json={
+        "question_id": question_id,
+        "answer": "Typed response",
+        "speech_metrics": metrics,
+    })
+    assert invalid_metrics.status_code == 422
 
 
 def test_resume_only_generation_uses_resume_only_distribution_and_persists_no_job_context(client):
@@ -1051,8 +1106,9 @@ def test_identical_answer_retry_reuses_semantic_evaluation(client):
     body = {"question_id": question_id, "answer": "A semantically reasoned response."}
     first = api.post(f"/interview/{ids['session_id']}/answers", json=body)
     second = api.post(f"/interview/{ids['session_id']}/answers", json=body)
-    assert first.json()["evaluation_status"] == "completed"
+    assert first.json()["evaluation_status"] == "in_progress"
     assert second.json()["id"] == first.json()["id"]
+    assert second.json()["evaluation_status"] == "completed"
     assert provider.evaluation_calls == 1
     with session_factory() as session:
         assert len(session.scalars(select(Answer)).all()) == 1
@@ -1070,7 +1126,7 @@ def test_quota_failure_keeps_answer_and_same_answer_can_retry(client):
     question_id = generated.json()["questions"][0]["id"]
     body = {"question_id": question_id, "answer": "A short answer that should remain saved."}
     first = api.post(f"/interview/{ids['session_id']}/answers", json=body)
-    assert first.json()["evaluation_status"] == "unavailable"
+    assert first.json()["evaluation_status"] == "in_progress"
     assert first.json()["evaluation"] is None
     with session_factory() as session:
         saved = session.scalar(select(Answer))
@@ -1078,7 +1134,7 @@ def test_quota_failure_keeps_answer_and_same_answer_can_retry(client):
         assert saved.evaluation_status == "unavailable"
     provider.evaluation_failure = None
     retried = api.post(f"/interview/{ids['session_id']}/answers", json=body)
-    assert retried.json()["evaluation_status"] == "completed"
+    assert retried.json()["evaluation_status"] == "in_progress"
     assert retried.json()["id"] == first.json()["id"]
     with session_factory() as session:
         assert len(session.scalars(select(Answer)).all()) == 1
@@ -1098,7 +1154,7 @@ def test_unexpected_evaluator_error_is_safe_and_keeps_submitted_answer(client):
     })
     assert response.status_code == 200
     assert response.json()["evaluation"] is None
-    assert response.json()["evaluation_status"] == "unavailable"
+    assert response.json()["evaluation_status"] == "in_progress"
     assert "sensitive evaluator details" not in response.text
     with session_factory() as session:
         answer = session.scalar(select(Answer))
@@ -1142,7 +1198,7 @@ def test_legacy_phrase_evaluation_is_preserved_when_semantic_evaluation_runs(cli
     response = api.post(f"/interview/{ids['session_id']}/answers", json={
         "question_id": question_id, "answer": "A previous answer.",
     })
-    assert response.json()["evaluation_status"] == "completed"
+    assert response.json()["evaluation_status"] == "in_progress"
     with session_factory() as session:
         saved = session.scalar(select(Answer))
         assert saved.legacy_evaluation_json["evidence_coverage"] == 0.5
@@ -1158,7 +1214,9 @@ def test_followup_answer_does_not_create_an_unbounded_followup_chain(client):
     generated = api.post("/interview/generate", json={"candidate_id": ids["candidate_id"], "session_id": ids["session_id"]})
     primary_id = generated.json()["questions"][0]["id"]
     primary_answer = api.post(f"/interview/{ids['session_id']}/answers", json={"question_id": primary_id, "answer": "A detailed answer."})
-    followup_id = primary_answer.json()["follow_up_question"]["id"]
+    assert primary_answer.json()["evaluation_status"] == "in_progress"
+    interview = api.get(f"/interview/{ids['session_id']}").json()
+    followup_id = next(question["id"] for question in interview["questions"] if question["is_followup"])
     followup_answer = api.post(f"/interview/{ids['session_id']}/answers", json={"question_id": followup_id, "answer": "A detailed follow-up answer."})
     assert followup_answer.status_code == 200
     assert followup_answer.json()["follow_up_question"] is None
@@ -1247,7 +1305,7 @@ def test_readiness_reports_current_migration_without_leaking_connection_details(
 
     with test_engine.begin() as connection:
         connection.execute(text(
-            "UPDATE alembic_version SET version_num='0006_user_accounts_ownership'"
+            "UPDATE alembic_version SET version_num='0007_voice_speech_metrics'"
         ))
     ready = api.get("/ready")
     assert ready.status_code == 200, ready.text
@@ -1267,7 +1325,7 @@ def test_readiness_does_not_block_on_missing_gemini_key_or_optional_service(clie
     monkeypatch.setattr(backend_main.httpx, "AsyncClient", UnavailableOptionalServiceClient)
     with test_engine.begin() as connection:
         connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
-        connection.execute(text("INSERT INTO alembic_version VALUES ('0006_user_accounts_ownership')"))
+        connection.execute(text("INSERT INTO alembic_version VALUES ('0007_voice_speech_metrics')"))
     response = api.get("/ready")
     assert response.status_code == 200, response.text
     assert response.json()["dependencies"] == {"database": True, "database_schema": True}
@@ -1358,6 +1416,31 @@ def test_final_primary_question_without_followup_can_complete_and_open_report(cl
     with session_factory() as session:
         assert session.scalar(select(InterviewSession).where(InterviewSession.id == session_id)).status == "completed"
         assert len(session.scalars(select(FinalReport).where(FinalReport.session_id == session_id)).all()) == 1
+
+
+def test_cancelled_interview_is_persisted_idempotently_and_cannot_be_submitted_or_completed(client):
+    api, session_factory = client
+    session_id = create_interview_for_completion(api, session_factory)
+
+    cancelled = api.post(f"/interview/{session_id}/cancel")
+    repeated = api.post(f"/interview/{session_id}/cancel")
+
+    assert cancelled.status_code == repeated.status_code == 200
+    assert cancelled.json()["status"] == repeated.json()["status"] == "cancelled"
+    assert cancelled.json()["ended_at"] == repeated.json()["ended_at"]
+    interview = api.get(f"/interview/{session_id}")
+    assert interview.status_code == 200
+    assert interview.json()["status"] == "cancelled"
+    question_id = interview.json()["questions"][0]["id"]
+    assert api.post(f"/interview/{session_id}/answers", json={
+        "question_id": question_id, "answer": "A saved synthetic answer.",
+    }).status_code == 409
+    assert api.post(f"/interview/{session_id}/complete").status_code == 409
+    assert api.get(f"/interview/{session_id}/report").status_code == 409
+    cancelled_history = api.get("/interviews?status=cancelled").json()
+    assert [item["session_id"] for item in cancelled_history["items"]] == [session_id]
+    with session_factory() as session:
+        assert session.scalar(select(FinalReport).where(FinalReport.session_id == session_id)) is None
 
 
 def test_unanswered_optional_followup_can_be_skipped_and_does_not_block_completion(client):
